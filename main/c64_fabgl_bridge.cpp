@@ -465,6 +465,7 @@ static int compare_entries(const void * a, const void * b)
 
 static void scan_d64_image(const char * d64path)
 {
+    c64_bridge_iec_reset();
     s_entryCount = 0;
     s_selIndex   = 0;
     s_topIndex   = 0;
@@ -764,6 +765,7 @@ static bool stage_prg_from_d64(const char * d64path, uint8_t track, uint8_t sect
     s_bootWaitFrames     = 90;
     s_hasPendingPrg      = true;
     s_coldResetPending   = true;
+    c64_bridge_iec_reset();
     ESP_LOGI(TAG, "Staged D64 PRG (T%u/S%u): $%04X (%u bytes)", track, sector, loadAddr, (unsigned)len);
     return true;
 }
@@ -1403,6 +1405,7 @@ bool c64_bridge_consume_cold_reset(void)
 {
     if (s_coldResetPending) {
         s_coldResetPending = false;
+        c64_bridge_iec_reset();
         return true;
     }
     return false;
@@ -1456,82 +1459,213 @@ void c64_bridge_check_autoload(uint8_t * ram64k)
     ESP_LOGI(TAG, "Injected PRG at $%04X..$%04X and queued RUN", startAddr, endAddr);
 }
 
-int c64_bridge_kernal_load(const char * req_name, uint8_t req_len, uint8_t * ram64k, uint16_t * out_end_addr)
+static uint8_t petscii_norm(uint8_t ch)
 {
-    if (!ram64k || !out_end_addr) {
+    if (ch >= 0xC1 && ch <= 0xDA) {
+        return (uint8_t)(ch - 0x80);
+    }
+    if (ch >= 'a' && ch <= 'z') {
+        return (uint8_t)(ch - 0x20);
+    }
+    return ch;
+}
+
+static bool d64_name_match(const char * pat, const uint8_t dirName[16])
+{
+    int dirLen = 16;
+    while (dirLen > 0 && (dirName[dirLen - 1] == 0xA0 || dirName[dirLen - 1] == 0x00)) {
+        --dirLen;
+    }
+    for (int i = 0; ; ++i) {
+        const uint8_t pch = (uint8_t)pat[i];
+        if (pch == '*') {
+            return true;
+        }
+        if (pch == '\0') {
+            return i == dirLen;
+        }
+        if (i >= dirLen) {
+            return false;
+        }
+        if (pch != '?' && petscii_norm(pch) != petscii_norm(dirName[i])) {
+            return false;
+        }
+    }
+}
+
+static void parse_cbm_load_spec(const char * cleanName, const char ** outPat, int * outWantedType)
+{
+    const char * p = cleanName;
+    while (*p == '@') {
+        ++p;
+    }
+    const char * colon = strchr(p, ':');
+    if (colon) {
+        bool drivePrefix = true;
+        for (const char * d = p; d < colon; ++d) {
+            if (*d < '0' || *d > '9') {
+                drivePrefix = false;
+                break;
+            }
+        }
+        if (drivePrefix) {
+            p = colon + 1;
+        }
+    }
+
+    static char patBuf[64];
+    size_t len = strlen(p);
+    if (len >= sizeof(patBuf)) {
+        len = sizeof(patBuf) - 1;
+    }
+    memcpy(patBuf, p, len);
+    patBuf[len] = '\0';
+
+    int wantedType = -1; // -1 = any (PRG preferred)
+    char * comma = strchr(patBuf, ',');
+    if (comma) {
+        *comma = '\0';
+        const uint8_t t = petscii_norm((uint8_t)comma[1]);
+        if (t == 'P') {
+            wantedType = 2; // PRG
+        } else if (t == 'S') {
+            wantedType = 1; // SEQ
+        } else if (t == 'U') {
+            wantedType = 3; // USR
+        } else if (t == 'D') {
+            wantedType = 0; // DEL
+        }
+    }
+
+    *outPat        = patBuf;
+    *outWantedType = wantedType;
+}
+
+static bool find_d64_entry(const char * d64path, const char * cleanName,
+                           uint8_t * outT, uint8_t * outS, uint8_t * outType)
+{
+    if (!d64path || d64path[0] == '\0') {
+        return false;
+    }
+    const char * pat = NULL;
+    int wantedType   = -1;
+    parse_cbm_load_spec(cleanName ? cleanName : "", &pat, &wantedType);
+    const bool wildcard = (pat[0] == '\0' || strcmp(pat, "*") == 0);
+
+    FILE * df = fopen(d64path, "rb");
+    if (!df) {
+        return false;
+    }
+
+    uint8_t t = 18, s = 1, secBuf[256];
+    uint8_t foundT = 0, foundS = 0, foundType = 0;
+    uint8_t fbT = 0, fbS = 0, fbType = 0;
+
+    for (int guard = 0; t != 0 && guard < 32 && foundT == 0; ++guard) {
+        long ofs = d64_track_sector_offset(t, s);
+        if (ofs < 0 || fseek(df, ofs, SEEK_SET) != 0 || fread(secBuf, 1, 256, df) != 256) {
+            break;
+        }
+        for (int i = 0; i < 8; ++i) {
+            const uint8_t * ent = &secBuf[i * 32];
+            const uint8_t ftype = ent[2] & 0x07;
+            if (ftype < 1 || ftype > 3 || ent[3] == 0) {
+                continue;
+            }
+            if (wantedType >= 0 && ftype != (uint8_t)wantedType) {
+                continue;
+            }
+            const bool matched = wildcard ? true : d64_name_match(pat, &ent[5]);
+            if (!matched) {
+                continue;
+            }
+            if (wantedType >= 0 || ftype == 0x02) {
+                foundT    = ent[3];
+                foundS    = ent[4];
+                foundType = ftype;
+                break;
+            }
+            if (fbT == 0) {
+                fbT    = ent[3];
+                fbS    = ent[4];
+                fbType = ftype;
+            }
+        }
+        t = secBuf[0];
+        s = secBuf[1];
+    }
+    fclose(df);
+
+    if (foundT == 0 && fbT != 0) {
+        foundT    = fbT;
+        foundS    = fbS;
+        foundType = fbType;
+    }
+    if (foundT == 0) {
+        return false;
+    }
+    if (outT) *outT = foundT;
+    if (outS) *outS = foundS;
+    if (outType) *outType = foundType;
+    return true;
+}
+
+int c64_bridge_kernal_load(const char * req_name,
+                           uint8_t      req_len,
+                           uint8_t      secondary_addr,
+                           uint16_t     req_load_addr,
+                           bool         verify_only,
+                           uint8_t *    ram64k,
+                           uint16_t *   out_load_addr,
+                           uint16_t *   out_end_addr)
+{
+    if (!ram64k || !out_load_addr || !out_end_addr) {
         return 0;
     }
 
     char cleanName[64] = {0};
+    char logName[64]   = {0};
     const int copyLen = (req_len < sizeof(cleanName) - 1) ? req_len : (int)(sizeof(cleanName) - 1);
     for (int i = 0; i < copyLen && req_name; ++i) {
-        cleanName[i] = req_name[i];
+        const uint8_t ch = (uint8_t)req_name[i];
+        cleanName[i] = (char)ch;
+        const uint8_t nch = petscii_norm(ch);
+        logName[i] = (nch >= 0x20 && nch < 0x7F) ? (char)nch : '.';
     }
     cleanName[copyLen] = '\0';
+    logName[copyLen]   = '\0';
 
-    /* 1. If a .d64 image is currently mounted, search it first (supports "*" and named PRGs) */
+    ESP_LOGI(TAG, "KERNAL LOAD: name=\"%s\" len=%u sa=%u req=$%04X verify=%d d64=\"%s\"",
+             logName, (unsigned)req_len, (unsigned)secondary_addr, req_load_addr,
+             verify_only ? 1 : 0, s_mountedD64[0] ? s_mountedD64 : "(none)");
+
+    /* 1. If a .d64 image is currently mounted, only search inside that .d64 */
     if (s_mountedD64[0] != '\0') {
-        FILE * df = fopen(s_mountedD64, "rb");
-        if (df) {
-            uint8_t t = 18, s = 1, secBuf[256];
-            uint8_t foundT = 0, foundS = 0;
-            const bool wildcard = (cleanName[0] == '\0' || cleanName[0] == '*');
-
-            for (int guard = 0; t != 0 && guard < 32 && foundT == 0; ++guard) {
-                long ofs = d64_track_sector_offset(t, s);
-                if (ofs < 0 || fseek(df, ofs, SEEK_SET) != 0 || fread(secBuf, 1, 256, df) != 256) {
-                    break;
+        uint8_t foundT = 0, foundS = 0, foundType = 0;
+        if (find_d64_entry(s_mountedD64, cleanName, &foundT, &foundS, &foundType)) {
+            uint16_t hdrLoadAddr = 0;
+            uint32_t dataLen     = 0;
+            if (extract_d64_chain(s_mountedD64, foundT, foundS, &hdrLoadAddr,
+                                  s_pendingPrgData, sizeof(s_pendingPrgData), &dataLen)) {
+                const uint16_t dstAddr = (secondary_addr == 0) ? req_load_addr : hdrLoadAddr;
+                const uint32_t maxCopy = 65536u - (uint32_t)dstAddr;
+                const uint32_t n       = (dataLen <= maxCopy) ? dataLen : maxCopy;
+                if (!verify_only) {
+                    memcpy(&ram64k[dstAddr], s_pendingPrgData, n);
                 }
-                for (int i = 0; i < 8; ++i) {
-                    const uint8_t * ent = &secBuf[i * 32];
-                    if ((ent[2] & 0x07) != 0x02 || ent[3] == 0) {
-                        continue;
-                    }
-                    if (wildcard) {
-                        foundT = ent[3];
-                        foundS = ent[4];
-                        break;
-                    }
-                    bool match = true;
-                    for (int c = 0; c < 16; ++c) {
-                        const uint8_t dch = ent[5 + c];
-                        const uint8_t rch = (uint8_t)cleanName[c];
-                        if (rch == '*') break;
-                        if (rch == '\0') {
-                            if (dch != 0xA0 && dch != 0x00) match = false;
-                            break;
-                        }
-                        if (toupper(dch) != toupper(rch)) {
-                            match = false;
-                            break;
-                        }
-                    }
-                    if (match) {
-                        foundT = ent[3];
-                        foundS = ent[4];
-                        break;
-                    }
-                }
-                t = secBuf[0];
-                s = secBuf[1];
-            }
-            fclose(df);
-
-            if (foundT != 0) {
-                uint16_t loadAddr = 0;
-                uint32_t dataLen  = 0;
-                if (extract_d64_chain(s_mountedD64, foundT, foundS, &loadAddr, s_pendingPrgData, sizeof(s_pendingPrgData), &dataLen)) {
-                    const uint32_t maxCopy = 65536u - (uint32_t)loadAddr;
-                    const uint32_t n       = (dataLen <= maxCopy) ? dataLen : maxCopy;
-                    memcpy(&ram64k[loadAddr], s_pendingPrgData, n);
-                    *out_end_addr = (uint16_t)(loadAddr + n);
-                    return 1;
-                }
+                *out_load_addr = dstAddr;
+                *out_end_addr  = (uint16_t)(dstAddr + n);
+                ESP_LOGI(TAG, "KERNAL LOAD hit D64 T%u/S%u (type=%u) -> $%04X..$%04X (%u bytes)%s",
+                         foundT, foundS, foundType, dstAddr, *out_end_addr, (unsigned)n,
+                         verify_only ? " [VERIFY]" : "");
+                return 1;
             }
         }
+        ESP_LOGI(TAG, "KERNAL LOAD: \"%s\" NOT FOUND in D64", logName);
+        return 0;
     }
 
-    /* 2. Fallback: load standalone .prg from current SD folder */
+    /* 2. Fallback: load standalone .prg from current SD folder (only when no .d64 is mounted) */
     if (!s_sdMounted) {
         return 0;
     }
@@ -1552,6 +1686,7 @@ int c64_bridge_kernal_load(const char * req_name, uint8_t req_len, uint8_t * ram
         f = fopen(tryPath, "rb");
     }
     if (!f) {
+        ESP_LOGI(TAG, "KERNAL LOAD: \"%s\" NOT FOUND on SD", logName);
         return 0;
     }
 
@@ -1560,15 +1695,607 @@ int c64_bridge_kernal_load(const char * req_name, uint8_t req_len, uint8_t * ram
         fclose(f);
         return 0;
     }
-    const uint16_t addr    = (uint16_t)(hdr[0] | (hdr[1] << 8));
-    const size_t   maxRead = 65536u - (size_t)addr;
-    const size_t   nRead   = fread(&ram64k[addr], 1, maxRead, f);
+    const uint16_t hdrAddr = (uint16_t)(hdr[0] | (hdr[1] << 8));
+    const uint16_t dstAddr = (secondary_addr == 0) ? req_load_addr : hdrAddr;
+    const size_t   maxRead = 65536u - (size_t)dstAddr;
+    uint8_t *      dstBuf  = verify_only ? s_pendingPrgData : &ram64k[dstAddr];
+    const size_t   nRead   = fread(dstBuf, 1, maxRead, f);
     fclose(f);
     if (nRead == 0) {
         return 0;
     }
-    *out_end_addr = (uint16_t)(addr + nRead);
+    *out_load_addr = dstAddr;
+    *out_end_addr  = (uint16_t)(dstAddr + nRead);
+    ESP_LOGI(TAG, "KERNAL LOAD hit SD \"%s\" -> $%04X..$%04X (%u bytes)%s",
+             target, dstAddr, *out_end_addr, (unsigned)nRead, verify_only ? " [VERIFY]" : "");
     return 1;
+}
+
+/* =========================================================================
+ * Virtual 1541 IEC Device 8 (OPEN / CHKIN / CHRIN / GET# / U1 / B-R / $)
+ * ========================================================================= */
+struct IecChannel {
+    bool      open;
+    bool      isDirectBuf;
+    uint8_t * data;
+    uint32_t  len;
+    uint32_t  pos;
+};
+
+static IecChannel s_iecCh[16]     = {};
+static uint8_t    s_iecDev        = 0;
+static uint8_t    s_iecSa         = 0;
+static bool       s_iecListening  = false;
+static bool       s_iecTalking    = false;
+static bool       s_iecOpening    = false;
+static char       s_iecNameBuf[64]= {};
+static uint8_t    s_iecNameLen    = 0;
+static char       s_iecErrBuf[64] = "00, OK,00,00\r";
+static uint8_t    s_iecErrLen     = 13;
+static uint8_t    s_iecErrPos     = 0;
+
+static uint8_t * iec_alloc(size_t sz)
+{
+    uint8_t * p = static_cast<uint8_t *>(heap_caps_malloc(sz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    return p ? p : static_cast<uint8_t *>(malloc(sz));
+}
+
+static void iec_set_error(const char * msg)
+{
+    size_t len = strlen(msg);
+    if (len >= sizeof(s_iecErrBuf)) {
+        len = sizeof(s_iecErrBuf) - 1;
+    }
+    memcpy(s_iecErrBuf, msg, len);
+    s_iecErrBuf[len] = '\0';
+    s_iecErrLen      = (uint8_t)len;
+    s_iecErrPos      = 0;
+}
+
+static void iec_close_channel(uint8_t sa)
+{
+    IecChannel & ch = s_iecCh[sa & 0x0F];
+    if (ch.data) {
+        free(ch.data);
+        ch.data = nullptr;
+    }
+    ch.open        = false;
+    ch.isDirectBuf = false;
+    ch.len         = 0;
+    ch.pos         = 0;
+}
+
+static void iec_sanitize_log(const char * in, uint8_t len, char * out, size_t outCap)
+{
+    size_t maxCopy = (outCap > 1) ? (outCap - 1) : 0;
+    size_t n = (len < maxCopy) ? len : maxCopy;
+    for (size_t i = 0; i < n; ++i) {
+        const uint8_t ch = petscii_norm((uint8_t)in[i]);
+        out[i] = (ch >= 0x20 && ch < 0x7F) ? (char)ch : '.';
+    }
+    out[n] = '\0';
+}
+
+static bool extract_d64_chain_raw(const char * d64path, uint8_t track, uint8_t sector,
+                                  uint8_t ** outBuf, uint32_t * outLen)
+{
+    FILE * f = fopen(d64path, "rb");
+    if (!f) {
+        return false;
+    }
+
+    constexpr uint32_t MAX_CHAIN_BYTES = 200u * 1024u;
+    uint32_t cap = 4096;
+    uint8_t * buf = iec_alloc(cap);
+    if (!buf) {
+        fclose(f);
+        return false;
+    }
+
+    uint8_t  secBuf[256];
+    uint32_t written = 0;
+    int      guard   = 0;
+    bool     ok      = false;
+
+    while (track != 0 && guard < 800) {
+        ++guard;
+        long ofs = d64_track_sector_offset(track, sector);
+        if (ofs < 0 || fseek(f, ofs, SEEK_SET) != 0 || fread(secBuf, 1, 256, f) != 256) {
+            break;
+        }
+        const uint8_t nextT = secBuf[0];
+        const uint8_t nextS = secBuf[1];
+        const int validEnd  = (nextT == 0) ? (int)nextS : 255;
+
+        for (int i = 2; i <= validEnd && i < 256; ++i) {
+            if (written >= MAX_CHAIN_BYTES) {
+                break;
+            }
+            if (written >= cap) {
+                const uint32_t newCap = (cap * 2 <= MAX_CHAIN_BYTES) ? (cap * 2) : MAX_CHAIN_BYTES;
+                uint8_t * nb = iec_alloc(newCap);
+                if (!nb) {
+                    free(buf);
+                    fclose(f);
+                    return false;
+                }
+                memcpy(nb, buf, written);
+                free(buf);
+                buf = nb;
+                cap = newCap;
+            }
+            buf[written++] = secBuf[i];
+        }
+        if (nextT == 0) {
+            ok = true;
+            break;
+        }
+        track  = nextT;
+        sector = nextS;
+    }
+    fclose(f);
+
+    if (!ok || written == 0) {
+        free(buf);
+        return false;
+    }
+    *outBuf = buf;
+    *outLen = written;
+    return true;
+}
+
+static bool build_d64_directory_prg(const char * d64path, uint8_t ** outBuf, uint32_t * outLen)
+{
+    FILE * f = fopen(d64path, "rb");
+    if (!f) {
+        return false;
+    }
+    uint8_t bam[256];
+    const long bamOfs = d64_track_sector_offset(18, 0);
+    if (bamOfs < 0 || fseek(f, bamOfs, SEEK_SET) != 0 || fread(bam, 1, 256, f) != 256) {
+        fclose(f);
+        return false;
+    }
+
+    constexpr uint32_t DIR_CAP = 16384;
+    uint8_t * buf = iec_alloc(DIR_CAP);
+    if (!buf) {
+        fclose(f);
+        return false;
+    }
+
+    uint32_t pos = 0;
+    auto push = [&](uint8_t b) {
+        if (pos < DIR_CAP) {
+            buf[pos++] = b;
+        }
+    };
+
+    // BASIC load address $0401 + disk header line
+    push(0x01); push(0x04);
+    push(0x01); push(0x01); // dummy link
+    push(0x00); push(0x00); // drive 0
+    push(0x12);             // RVS ON
+    push('"');
+    for (int i = 0; i < 16; ++i) {
+        const uint8_t c = bam[0x90 + i];
+        push((c == 0xA0 || c == 0x00) ? ' ' : c);
+    }
+    push('"');
+    push(' ');
+    for (int i = 0; i < 5; ++i) {
+        const uint8_t c = bam[0xA2 + i];
+        push((c == 0xA0 || c == 0x00) ? ' ' : c);
+    }
+    push(0x00);
+
+    uint16_t freeBlocks = 0;
+    for (int t = 1; t <= 35; ++t) {
+        if (t != 18) {
+            freeBlocks += bam[4 * t];
+        }
+    }
+
+    static const char * const kTypeStr[4] = {"DEL", "SEQ", "PRG", "USR"};
+    uint8_t t = 18, s = 1, secBuf[256];
+    for (int guard = 0; t != 0 && guard < 32 && pos + 64 < DIR_CAP; ++guard) {
+        const long ofs = d64_track_sector_offset(t, s);
+        if (ofs < 0 || fseek(f, ofs, SEEK_SET) != 0 || fread(secBuf, 1, 256, f) != 256) {
+            break;
+        }
+        for (int i = 0; i < 8 && pos + 48 < DIR_CAP; ++i) {
+            const uint8_t * ent   = &secBuf[i * 32];
+            const uint8_t   ftype = ent[2] & 0x07;
+            if (ftype < 1 || ftype > 3 || ent[3] == 0) {
+                continue;
+            }
+            const uint16_t blocks = (uint16_t)(ent[30] | (ent[31] << 8));
+            push(0x01); push(0x01);
+            push((uint8_t)(blocks & 0xFF));
+            push((uint8_t)((blocks >> 8) & 0xFF));
+            if (blocks < 10)   push(' ');
+            if (blocks < 100)  push(' ');
+            if (blocks < 1000) push(' ');
+            push('"');
+            int nameLen = 16;
+            while (nameLen > 0 && (ent[5 + nameLen - 1] == 0xA0 || ent[5 + nameLen - 1] == 0x00)) {
+                --nameLen;
+            }
+            for (int c = 0; c < nameLen; ++c) {
+                push(ent[5 + c]);
+            }
+            push('"');
+            for (int c = nameLen; c < 16; ++c) {
+                push(' ');
+            }
+            push((ent[2] & 0x80) ? ' ' : '*');
+            const char * ts = kTypeStr[ftype];
+            push((uint8_t)ts[0]); push((uint8_t)ts[1]); push((uint8_t)ts[2]);
+            push((ent[2] & 0x40) ? '<' : ' ');
+            push(0x00);
+        }
+        t = secBuf[0];
+        s = secBuf[1];
+    }
+    fclose(f);
+
+    if (pos + 32 < DIR_CAP) {
+        push(0x01); push(0x01);
+        push((uint8_t)(freeBlocks & 0xFF));
+        push((uint8_t)((freeBlocks >> 8) & 0xFF));
+        const char * footer = "BLOCKS FREE.             ";
+        for (int i = 0; footer[i] != '\0'; ++i) {
+            push((uint8_t)footer[i]);
+        }
+        push(0x00);
+    }
+    push(0x00); push(0x00);
+
+    *outBuf = buf;
+    *outLen = pos;
+    return true;
+}
+
+static int iec_parse_uints(const char * p, unsigned * outVals, int maxVals)
+{
+    int count = 0;
+    while (*p && count < maxVals) {
+        while (*p && (*p < '0' || *p > '9')) {
+            ++p;
+        }
+        if (*p < '0' || *p > '9') {
+            break;
+        }
+        unsigned v = 0;
+        while (*p >= '0' && *p <= '9') {
+            v = v * 10u + (unsigned)(*p - '0');
+            ++p;
+        }
+        outVals[count++] = v;
+    }
+    return count;
+}
+
+static void iec_open_channel(uint8_t sa)
+{
+    sa &= 0x0F;
+    iec_close_channel(sa);
+
+    char logName[64];
+    iec_sanitize_log(s_iecNameBuf, s_iecNameLen, logName, sizeof(logName));
+
+    if (s_iecNameLen == 0) {
+        iec_set_error("34,SYNTAX ERROR,00,00\r");
+        return;
+    }
+
+    if (s_iecNameBuf[0] == '#') {
+        uint8_t * buf = iec_alloc(256);
+        if (!buf) {
+            iec_set_error("70,NO CHANNEL,00,00\r");
+            return;
+        }
+        memset(buf, 0, 256);
+        s_iecCh[sa].data        = buf;
+        s_iecCh[sa].len         = 256;
+        s_iecCh[sa].pos         = 0;
+        s_iecCh[sa].isDirectBuf = true;
+        s_iecCh[sa].open        = true;
+        iec_set_error("00, OK,00,00\r");
+        ESP_LOGI(TAG, "IEC OPEN sa=%u name=\"%s\" -> direct buffer", (unsigned)sa, logName);
+        return;
+    }
+
+    if (s_mountedD64[0] == '\0') {
+        iec_set_error("74,DRIVE NOT READY,00,00\r");
+        ESP_LOGI(TAG, "IEC OPEN sa=%u name=\"%s\" -> no D64 mounted", (unsigned)sa, logName);
+        return;
+    }
+
+    if (s_iecNameBuf[0] == '$') {
+        uint8_t * buf = nullptr;
+        uint32_t  len = 0;
+        if (build_d64_directory_prg(s_mountedD64, &buf, &len)) {
+            s_iecCh[sa].data        = buf;
+            s_iecCh[sa].len         = len;
+            s_iecCh[sa].pos         = 0;
+            s_iecCh[sa].isDirectBuf = false;
+            s_iecCh[sa].open        = true;
+            iec_set_error("00, OK,00,00\r");
+            ESP_LOGI(TAG, "IEC OPEN sa=%u name=\"%s\" -> D64 directory (%u bytes)",
+                     (unsigned)sa, logName, (unsigned)len);
+            return;
+        }
+        iec_set_error("74,DRIVE NOT READY,00,00\r");
+        return;
+    }
+
+    uint8_t foundT = 0, foundS = 0, foundType = 0;
+    if (find_d64_entry(s_mountedD64, s_iecNameBuf, &foundT, &foundS, &foundType)) {
+        uint8_t * buf = nullptr;
+        uint32_t  len = 0;
+        if (extract_d64_chain_raw(s_mountedD64, foundT, foundS, &buf, &len)) {
+            s_iecCh[sa].data        = buf;
+            s_iecCh[sa].len         = len;
+            s_iecCh[sa].pos         = 0;
+            s_iecCh[sa].isDirectBuf = false;
+            s_iecCh[sa].open        = true;
+            iec_set_error("00, OK,00,00\r");
+            ESP_LOGI(TAG, "IEC OPEN sa=%u name=\"%s\" -> T%u/S%u type=%u (%u bytes)",
+                     (unsigned)sa, logName, foundT, foundS, foundType, (unsigned)len);
+            return;
+        }
+    }
+
+    iec_set_error("62, FILE NOT FOUND,00,00\r");
+    ESP_LOGI(TAG, "IEC OPEN sa=%u name=\"%s\" -> FILE NOT FOUND", (unsigned)sa, logName);
+}
+
+static void iec_exec_dos_cmd(void)
+{
+    char cmdBuf[64];
+    const uint8_t rawLen = (s_iecNameLen < sizeof(cmdBuf) - 1) ? s_iecNameLen : (uint8_t)(sizeof(cmdBuf) - 1);
+    memcpy(cmdBuf, s_iecNameBuf, rawLen);
+    cmdBuf[rawLen] = '\0';
+
+    char logCmd[64];
+    iec_sanitize_log(cmdBuf, rawLen, logCmd, sizeof(logCmd));
+
+    int trimLen = rawLen;
+    while (trimLen > 0 && (cmdBuf[trimLen - 1] == '\r' || cmdBuf[trimLen - 1] == '\n' || cmdBuf[trimLen - 1] == ' ')) {
+        cmdBuf[--trimLen] = '\0';
+    }
+    if (trimLen == 0) {
+        return;
+    }
+
+    // Check fastloader / 1541 CPU commands first
+    if (strncasecmp(cmdBuf, "M-W", 3) == 0 || strncasecmp(cmdBuf, "M-E", 3) == 0 ||
+        strncasecmp(cmdBuf, "M-R", 3) == 0 || strncasecmp(cmdBuf, "B-E", 3) == 0) {
+        ESP_LOGW(TAG, "IEC1541: unsupported 1541 CPU fastloader cmd \"%s\" (len=%u)",
+                 logCmd, (unsigned)rawLen);
+        iec_set_error("30,SYNTAX ERROR,00,00\r");
+        return;
+    }
+
+    ESP_LOGI(TAG, "IEC1541 CMD: \"%s\" (len=%u)", logCmd, (unsigned)rawLen);
+
+    if (strncasecmp(cmdBuf, "U1", 2) == 0 || strncasecmp(cmdBuf, "UA", 2) == 0 ||
+        strncasecmp(cmdBuf, "B-R", 3) == 0) {
+        const char * args = (cmdBuf[1] == '-') ? &cmdBuf[3] : &cmdBuf[2];
+        unsigned vals[4] = {};
+        if (iec_parse_uints(args, vals, 4) != 4 || s_mountedD64[0] == '\0') {
+            iec_set_error("30,SYNTAX ERROR,00,00\r");
+            return;
+        }
+        const uint8_t chIdx = (uint8_t)(vals[0] & 0x0Fu);
+        const long ofs = d64_track_sector_offset((uint8_t)vals[2], (uint8_t)vals[3]);
+        if (ofs < 0) {
+            iec_set_error("66,ILLEGAL TRACK OR SECTOR,00,00\r");
+            return;
+        }
+        FILE * f = fopen(s_mountedD64, "rb");
+        if (!f) {
+            iec_set_error("74,DRIVE NOT READY,00,00\r");
+            return;
+        }
+        if (!s_iecCh[chIdx].data) {
+            s_iecCh[chIdx].data = iec_alloc(256);
+            if (!s_iecCh[chIdx].data) {
+                fclose(f);
+                iec_set_error("70,NO CHANNEL,00,00\r");
+                return;
+            }
+        }
+        const bool readOk = (fseek(f, ofs, SEEK_SET) == 0 && fread(s_iecCh[chIdx].data, 1, 256, f) == 256);
+        fclose(f);
+        if (!readOk) {
+            iec_set_error("21,READ ERROR,00,00\r");
+            return;
+        }
+        s_iecCh[chIdx].open        = true;
+        s_iecCh[chIdx].isDirectBuf = true;
+        s_iecCh[chIdx].len         = 256;
+        s_iecCh[chIdx].pos         = 0;
+        iec_set_error("00, OK,00,00\r");
+        ESP_LOGI(TAG, "IEC1541 U1/B-R: T%u/S%u -> ch=%u", vals[2], vals[3], (unsigned)chIdx);
+        return;
+    }
+
+    if (strncasecmp(cmdBuf, "B-P", 3) == 0) {
+        unsigned vals[2] = {};
+        if (iec_parse_uints(&cmdBuf[3], vals, 2) == 2) {
+            IecChannel & ch = s_iecCh[vals[0] & 0x0Fu];
+            if (ch.open && ch.data) {
+                ch.pos = (vals[1] < ch.len) ? vals[1] : ch.len;
+            }
+            iec_set_error("00, OK,00,00\r");
+        } else {
+            iec_set_error("30,SYNTAX ERROR,00,00\r");
+        }
+        return;
+    }
+
+    if (strcasecmp(cmdBuf, "I") == 0 || strcasecmp(cmdBuf, "I0") == 0 || strcasecmp(cmdBuf, "I0:") == 0) {
+        iec_set_error("00, OK,00,00\r");
+        return;
+    }
+
+    if (strncasecmp(cmdBuf, "UI", 2) == 0 || strncasecmp(cmdBuf, "UJ", 2) == 0) {
+        iec_set_error("73,CBM DOS V2.6 1541,00,00\r");
+        return;
+    }
+
+    iec_set_error("30,SYNTAX ERROR,00,00\r");
+}
+
+void c64_bridge_iec_reset(void)
+{
+    for (int i = 0; i < 16; ++i) {
+        iec_close_channel((uint8_t)i);
+    }
+    s_iecDev       = 0;
+    s_iecSa        = 0;
+    s_iecListening = false;
+    s_iecTalking   = false;
+    s_iecOpening   = false;
+    s_iecNameLen   = 0;
+    s_iecNameBuf[0] = '\0';
+    iec_set_error("00, OK,00,00\r");
+}
+
+void c64_bridge_iec_listen(uint8_t dev, uint8_t * io_status)
+{
+    s_iecDev       = dev & 0x1F;
+    s_iecListening = true;
+    s_iecTalking   = false;
+    s_iecOpening   = false;
+    s_iecNameLen   = 0;
+    if (s_iecDev != 8 && io_status) {
+        *io_status |= 0x80; // Device Not Present
+    }
+}
+
+void c64_bridge_iec_talk(uint8_t dev, uint8_t * io_status)
+{
+    s_iecDev       = dev & 0x1F;
+    s_iecTalking   = true;
+    s_iecListening = false;
+    s_iecOpening   = false;
+    if (s_iecDev != 8 && io_status) {
+        *io_status |= 0x80; // Device Not Present
+    }
+}
+
+void c64_bridge_iec_second(uint8_t cmd, uint8_t * io_status)
+{
+    if (s_iecDev != 8) {
+        if (io_status) {
+            *io_status |= 0x80;
+        }
+        return;
+    }
+    const uint8_t cmdType = cmd & 0xF0;
+    s_iecSa = cmd & 0x0F;
+    if (cmdType == 0xE0) {
+        iec_close_channel(s_iecSa);
+        s_iecOpening = false;
+    } else if (cmdType == 0xF0 || s_iecSa == 15) {
+        s_iecOpening    = true;
+        s_iecNameLen    = 0;
+        s_iecNameBuf[0] = '\0';
+    } else {
+        s_iecOpening = false;
+    }
+}
+
+void c64_bridge_iec_tksa(uint8_t cmd, uint8_t * io_status)
+{
+    if (s_iecDev != 8) {
+        if (io_status) {
+            *io_status |= 0x80;
+        }
+        return;
+    }
+    s_iecSa = cmd & 0x0F;
+}
+
+void c64_bridge_iec_ciout(uint8_t byte, uint8_t * io_status)
+{
+    if (s_iecDev != 8) {
+        if (io_status) {
+            *io_status |= 0x80;
+        }
+        return;
+    }
+    if (s_iecOpening && s_iecNameLen < sizeof(s_iecNameBuf) - 1) {
+        s_iecNameBuf[s_iecNameLen++] = (char)byte;
+        s_iecNameBuf[s_iecNameLen]   = '\0';
+    }
+}
+
+void c64_bridge_iec_unlsn(uint8_t * io_status)
+{
+    (void)io_status;
+    if (s_iecListening && s_iecDev == 8 && s_iecOpening) {
+        s_iecNameBuf[s_iecNameLen] = '\0';
+        if (s_iecSa == 15) {
+            if (s_iecNameLen > 0) {
+                iec_exec_dos_cmd();
+            }
+        } else {
+            iec_open_channel(s_iecSa);
+        }
+    }
+    s_iecListening = false;
+    s_iecOpening   = false;
+}
+
+void c64_bridge_iec_untlk(uint8_t * io_status)
+{
+    (void)io_status;
+    if (s_iecTalking && s_iecDev == 8 && s_iecSa == 15 && s_iecErrPos >= s_iecErrLen) {
+        iec_set_error("00, OK,00,00\r");
+    }
+    s_iecTalking = false;
+}
+
+uint8_t c64_bridge_iec_acptr(uint8_t * io_status)
+{
+    if (s_iecDev != 8) {
+        if (io_status) {
+            *io_status |= 0x82; // Timeout + DNP
+        }
+        return 0x00;
+    }
+
+    if (s_iecSa == 15) {
+        if (s_iecErrPos >= s_iecErrLen) {
+            if (io_status) {
+                *io_status |= 0x42;
+            }
+            iec_set_error("00, OK,00,00\r");
+            return 0x0D;
+        }
+        const uint8_t b = (uint8_t)s_iecErrBuf[s_iecErrPos++];
+        if (s_iecErrPos >= s_iecErrLen && io_status) {
+            *io_status |= 0x40; // EOI
+        }
+        return b;
+    }
+
+    IecChannel & ch = s_iecCh[s_iecSa & 0x0F];
+    if (!ch.open || !ch.data || ch.pos >= ch.len) {
+        if (io_status) {
+            *io_status |= 0x42; // EOI + Read Timeout (EOF)
+        }
+        return 0x0D;
+    }
+    const uint8_t b = ch.data[ch.pos++];
+    if (ch.pos >= ch.len && io_status) {
+        *io_status |= 0x40; // EOI on last byte
+    }
+    return b;
 }
 
 /* =========================================================================

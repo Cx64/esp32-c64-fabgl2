@@ -38,6 +38,7 @@
 #include "cpu.h"
 #include "roms.h"
 
+void patchKernalTrap(void);
 void patchLOAD(void);
 void patchSAVE(void);
 

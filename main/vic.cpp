@@ -1101,7 +1101,7 @@ void IRAM_ATTR vic_do(void) {
     ?PEEK(678) PAL = 1
   */
 
-  if ( cpu.vic.rasterLine >= LINECNT ) {
+  if ( cpu.vic.rasterLine >= LINECNT - 1 ) {
 
     //reSID sound needs much time - too much to keep everything in sync and with stable refreshrate
     //but it is not called very often, so most of the time, we have more time than needed.
@@ -1667,7 +1667,7 @@ void vic_do_simple(void) {
   uint16_t vc;
   int cycles = 0;
 
-if ( cpu.vic.rasterLine >= LINECNT ) {
+if ( cpu.vic.rasterLine >= LINECNT - 1 ) {
 
     //reSID sound needs much time - too much to keep everything in sync and with stable refreshrate
     //but it is not called very often, so most of the time, we have more time than needed.
@@ -1792,9 +1792,15 @@ void vic_write(uint32_t address, uint8_t value) {
 
   switch (address) {
     case 0x11 :
-    cpu.vic.R[address] = value;
+      cpu.vic.R[address] = value;
       cpu.vic.intRasterLine = (cpu.vic.intRasterLine & 0xff) | ((((uint16_t) value) << 1) & 0x100);
       if (cpu.vic.rasterLine == 0x30 ) cpu.vic.denLatch |= value & 0x10;
+      {
+        const int firstLine = (value & 0x08) ? 0x33 : 0x37;
+        if ((value & 0x10) && cpu.vic.rasterLine == firstLine) {
+          cpu.vic.borderFlag = false;
+        }
+      }
 
       cpu.vic.badline = (cpu.vic.denLatch && (cpu.vic.rasterLine >= 0x30) && (cpu.vic.rasterLine <= 0xf7) && ( (cpu.vic.rasterLine & 0x07) == (value & 0x07)));
 
@@ -1814,10 +1820,18 @@ void vic_write(uint32_t address, uint8_t value) {
       vic_adrchange();
       break;
     case 0x19 : //IRQs
-      cpu.vic.R[0x19] &= (~value & 0x0f);
+      cpu.vic.R[0x19] &= (uint8_t)(~value & 0x0f);
+      if (cpu.vic.R[0x19] & cpu.vic.R[0x1a] & 0x0f) {
+        cpu.vic.R[0x19] |= 0x80;
+      }
       break;
     case 0x1A : //IRQ Mask
       cpu.vic.R[address] = value & 0x0f;
+      if (cpu.vic.R[0x19] & cpu.vic.R[0x1a] & 0x0f) {
+        cpu.vic.R[0x19] |= 0x80;
+      } else {
+        cpu.vic.R[0x19] &= 0x7f;
+      }
       break;
     case 0x1e:
     case 0x1f:

@@ -244,7 +244,7 @@ static __attribute__((noinline)) void cpu_exec_rare(uint8_t opcode)
     /* Patches & JAM */
     if (opcode == 0xD2) {
 #if APPLY_PATCHES
-        patchLOAD();
+        patchKernalTrap();
 #else
         printf("CPU JAM @ $%04X\n", (unsigned)((cpu.pc - 1) & 0xFFFFu));
         cpu_reset();

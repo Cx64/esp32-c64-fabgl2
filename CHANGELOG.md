@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and firmware versioning is tracked in [`version.txt`](version.txt).
 
+## [0.3] - 2026-11-28
+
+### Added
+- Virtual 1541 IEC Device 8 Kernal traps (`TALK`/`LISTEN`/`SECOND`/`TKSA`/`TKATN`/`CIOUT`/`UNTLK`/`UNLSN`/`ACPTR`) supporting `OPEN`/`CHKIN`/`CHRIN`/`CLOSE` on `.d64` files (`PRG`/`SEQ`/`USR`), direct sector buffers (`#`/`#n`), synthesized BASIC directory listings (`LOAD"$",8` and `OPEN` `"$"`), and channel 15 DOS commands (`U1`/`UA`/`B-R`, `B-P`, `I`/`I0`, `UI`/`UJ`, error status channel, and fastloader `M-W`/`M-E` warning logs) backed by PSRAM channel buffers.
+
+### Fixed
+- Fixed multi-file `.d64` Kernal `LOAD` (`$FFD5`): exit via `$F5A9` (`CLC; LDX $AE; LDY $AF; RTS`) instead of `$F12B`, update `$90` (`STATUS = $40`), `$C3/$C4`, and `$AE/$AF`, respect secondary address `SA=0` vs `SA!=0` and `VERIFY` (`A!=0`), parse CBM DOS filenames (`@`, `0:`/`1:`/`:`, `,P`/`,S`/`,U`, `?`/`*` wildcards, shifted PETSCII `$C1..$DA`), and skip SD fallback when a `.d64` is mounted.
+- Fixed CIA1/CIA2 `$DC0D`/`$DD0D` ICR bit-7 release when disabling IRQ/NMI mask bits (`STA $DC0D` with bit 7 cleared) and cleared pending `$DC0D` flags in `patchLOAD()` to match Kernal `ACPTR`, eliminating infinite CIA1 IRQ storms in games with custom raster IRQs (verified on multi-part *Karateka* `.d64`).
+- Fixed CIA2 `$DD00`/`$DD02` (`DDRA`) open-collector IEC loopback and VIC-II bank switching via `$DD02`.
+- Fixed VIC-II `$D019`/`$D01A` IRQ bit-7 maintenance, vertical border opening when `DEN=1` is written on `firstLine` (`$33`/`$37`), and exact 312-line PAL raster wrap (`0..311`).
+
 ## [0.2] - 2026-11-28
 
 ### Changed

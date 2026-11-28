@@ -156,6 +156,9 @@ void cia1_write(uint32_t address, uint8_t value) {
 						};
 					} else {
 						cpu.cia1.W[address] &= ~value;
+						if (!(cpu.cia1.R[address] & cpu.cia1.W[address] & 0x1f)) {
+							cpu.cia1.R[address] &= 0x7f;
+						}
 					}
 
 					};

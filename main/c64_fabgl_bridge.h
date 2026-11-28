@@ -36,8 +36,26 @@ bool c64_bridge_consume_cold_reset(void);
 
 /* PRG / D64 Loader & Kernal LOAD hook */
 const char * c64_bridge_selected_file(void);
-int c64_bridge_kernal_load(const char * req_name, uint8_t req_len, uint8_t * ram64k, uint16_t * out_end_addr);
+int c64_bridge_kernal_load(const char * req_name,
+                           uint8_t      req_len,
+                           uint8_t      secondary_addr,
+                           uint16_t     req_load_addr,
+                           bool         verify_only,
+                           uint8_t *    ram64k,
+                           uint16_t *   out_load_addr,
+                           uint16_t *   out_end_addr);
 void c64_bridge_check_autoload(uint8_t * ram64k);
+
+/* Virtual 1541 IEC Device 8 serial bus hooks */
+void    c64_bridge_iec_reset(void);
+void    c64_bridge_iec_listen(uint8_t dev, uint8_t * io_status);
+void    c64_bridge_iec_talk(uint8_t dev, uint8_t * io_status);
+void    c64_bridge_iec_second(uint8_t cmd, uint8_t * io_status);
+void    c64_bridge_iec_tksa(uint8_t cmd, uint8_t * io_status);
+void    c64_bridge_iec_ciout(uint8_t byte, uint8_t * io_status);
+void    c64_bridge_iec_unlsn(uint8_t * io_status);
+void    c64_bridge_iec_untlk(uint8_t * io_status);
+uint8_t c64_bridge_iec_acptr(uint8_t * io_status);
 
 /* Audio: mono DAC continuous on GPIO 25 (DAC_CHANNEL_MASK_CH0) at 22050 Hz */
 bool c64_bridge_audio_init(uint32_t sample_rate_hz);

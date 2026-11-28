@@ -60,7 +60,7 @@ unsigned loadFile(const char * filename);
 #define ISR_PRIORITY_RASTERLINE 255
 
 #define WRITE_ATN_CLK_DATA(value) {}
-#define READ_CLK_DATA()           (0)
+#define READ_CLK_DATA()           (0xC0)
 
 #include "output_dac.h"
 #include "cpu.h"

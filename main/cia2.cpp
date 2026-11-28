@@ -48,6 +48,12 @@ void cia2_setAlarmTime() {
   cpu.cia2.TODAlarm = (cpu.cia2.W[0x08] + cpu.cia2.W[0x09] * 10l + cpu.cia2.W[0x0A] * 600l + cpu.cia2.W[0x0B] * 36000l);
 }
 
+static inline void cia2_update_vic_bank(void) {
+  const uint8_t paOut = (uint8_t)((cpu.cia2.R[0x00] & cpu.cia2.R[0x02]) | (~cpu.cia2.R[0x02]));
+  cpu.vic.bank = ((~paOut) & 0x03u) * 16384u;
+  vic_adrchange();
+}
+
 void cia2_write(uint32_t address, uint8_t value) {
 
   address &= 0x0F;
@@ -59,17 +65,21 @@ void cia2_write(uint32_t address, uint8_t value) {
         cpu_setExactTiming();
       }
 
-	  WRITE_ATN_CLK_DATA(value);
+      WRITE_ATN_CLK_DATA(value);
 
-
-      cpu.vic.bank = ((~value) & 0x03) * 16384;
-      vic_adrchange();
-      cpu.cia2.R[address] = value;
-	  }
+      cpu.cia2.R[0x00] = value;
+      cia2_update_vic_bank();
+      }
       break;
 
     case 0x01 :
-	   break;//Data PORTB
+       break;//Data PORTB
+
+    case 0x02 : {
+      cpu.cia2.R[0x02] = value;
+      cia2_update_vic_bank();
+      }
+      break; //DDRA
 
     case 0x04 : {
         cpu.cia2.W[address] = value;
@@ -191,6 +201,10 @@ void cia2_write(uint32_t address, uint8_t value) {
           };
         } else {
           cpu.cia2.W[address] &= ~value;
+          if (!(cpu.cia2.R[address] & cpu.cia2.W[address] & 0x1f)) {
+            cpu.cia2.R[address] &= 0x7f;
+            cpu_clearNmi();
+          }
         }
       }
       break;
@@ -228,7 +242,11 @@ uint8_t cia2_read(uint32_t address) {
   switch (address) {
 
     case 0x00 : {
-        ret = (cpu.cia2.R[address] & 0x3f) | READ_CLK_DATA();
+        const uint8_t ddrA   = cpu.cia2.R[0x02];
+        const uint8_t paOut  = (uint8_t)((cpu.cia2.R[0x00] & ddrA) | (~ddrA));
+        const uint8_t clkIn  = (paOut & 0x10) ? 0x00 : 0x40;
+        const uint8_t dataIn = (paOut & 0x20) ? 0x00 : 0x80;
+        ret = (paOut & 0x3f) | clkIn | dataIn;
         if ((~ret & 0x3f)) {
           cpu_setExactTiming();
         }
