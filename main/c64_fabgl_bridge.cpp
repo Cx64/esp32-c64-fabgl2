@@ -73,8 +73,9 @@ DRAM_ATTR static uint8_t            s_osdChars[OSD_ROWS * OSD_COLS];
 DRAM_ATTR static uint8_t            s_osdColors[OSD_ROWS * OSD_COLS]; // (bg << 4) | fg
 DRAM_ATTR static volatile bool      s_osdVisible = false;
 
-static bool s_useItalianLayout = true; // Default: Italian PS/2 keyboard layout
-static bool s_use60HzVga       = true; // Default: QVGA_320x240_60Hz (320x200 viewport); false = VGA_320x200_75Hz
+static bool s_useItalianLayout = true;  // Default: Italian PS/2 keyboard layout
+static bool s_use60HzVga       = true;  // Default: QVGA_320x240_60Hz (320x200 viewport); false = VGA_320x200_75Hz
+static bool s_perfLogEnabled   = false; // Default: OFF (toggle via F8 in OSD, persisted in NVS)
 
 /* Default 16-color C64 palette quantized to 2 bits per channel (RGB222) */
 static const uint8_t s_defaultC64RGB222[16][3] = {
@@ -115,6 +116,7 @@ enum EntryKind : uint8_t {
     ENTRY_PRG_FILE   = 2,
     ENTRY_D64_FILE   = 3,
     ENTRY_D64_PRG    = 4,
+    ENTRY_D81_FILE   = 5,
 };
 
 struct BrowserEntry {
@@ -126,7 +128,7 @@ struct BrowserEntry {
     uint16_t  blocks;
 };
 
-static constexpr int MAX_BROWSER_ENTRIES = 256;
+static constexpr int MAX_BROWSER_ENTRIES = 320;
 EXT_RAM_BSS_ATTR static BrowserEntry s_entries[MAX_BROWSER_ENTRIES];
 static int  s_entryCount = 0;
 static int  s_selIndex   = 0;
@@ -168,13 +170,17 @@ static void load_preferences(void)
 {
     nvs_handle_t h;
     if (nvs_open("c64cfg", NVS_READONLY, &h) == ESP_OK) {
-        uint8_t kbdIt = 1;
-        uint8_t vgaHz = 60;
+        uint8_t kbdIt   = 1;
+        uint8_t vgaHz   = 60;
+        uint8_t perfLog = 0;
         if (nvs_get_u8(h, "kbd_it", &kbdIt) == ESP_OK) {
             s_useItalianLayout = (kbdIt != 0);
         }
         if (nvs_get_u8(h, "vga_hz", &vgaHz) == ESP_OK) {
             s_use60HzVga = (vgaHz != 75);
+        }
+        if (nvs_get_u8(h, "perf_log", &perfLog) == ESP_OK) {
+            s_perfLogEnabled = (perfLog != 0);
         }
         nvs_close(h);
     }
@@ -186,6 +192,7 @@ static void save_preferences(void)
     if (nvs_open("c64cfg", NVS_READWRITE, &h) == ESP_OK) {
         nvs_set_u8(h, "kbd_it", s_useItalianLayout ? 1 : 0);
         nvs_set_u8(h, "vga_hz", s_use60HzVga ? 60 : 75);
+        nvs_set_u8(h, "perf_log", s_perfLogEnabled ? 1 : 0);
         nvs_commit(h);
         nvs_close(h);
     }
@@ -419,10 +426,27 @@ static bool mount_sdcard(void)
 }
 
 /* =========================================================================
- * D64 1541 Disk Image Helpers
+ * D64 (1541) & D81 (1581) Disk Image Helpers
  * ========================================================================= */
-static long d64_track_sector_offset(uint8_t track, uint8_t sector)
+static bool has_ext_ci(const char * name, const char * ext)
 {
+    const char * dot = strrchr(name, '.');
+    return dot && strcasecmp(dot, ext) == 0;
+}
+
+static inline bool disk_is_d81(const char * path)
+{
+    return path && has_ext_ci(path, ".d81");
+}
+
+static long disk_track_sector_offset(bool isD81, uint8_t track, uint8_t sector)
+{
+    if (isD81) {
+        if (track < 1 || track > 80 || sector >= 40) {
+            return -1;
+        }
+        return ((long)(track - 1) * 40L + (long)sector) * 256L;
+    }
     if (track < 1 || track > 40) {
         return -1;
     }
@@ -445,10 +469,26 @@ static long d64_track_sector_offset(uint8_t track, uint8_t sector)
     return total_sectors * 256L;
 }
 
-static bool has_ext_ci(const char * name, const char * ext)
+static void disk_dir_start(FILE * f, bool isD81, uint8_t * outT, uint8_t * outS)
 {
-    const char * dot = strrchr(name, '.');
-    return dot && strcasecmp(dot, ext) == 0;
+    if (!isD81) {
+        *outT = 18;
+        *outS = 1;
+        return;
+    }
+    *outT = 40;
+    *outS = 3;
+    if (!f) {
+        return;
+    }
+    uint8_t hdr[2];
+    const long ofs = disk_track_sector_offset(true, 40, 0);
+    if (ofs >= 0 && fseek(f, ofs, SEEK_SET) == 0 && fread(hdr, 1, 2, f) == 2) {
+        if (hdr[0] >= 1 && hdr[0] <= 80 && hdr[1] < 40) {
+            *outT = hdr[0];
+            *outS = hdr[1];
+        }
+    }
 }
 
 static int compare_entries(const void * a, const void * b)
@@ -470,6 +510,9 @@ static void scan_d64_image(const char * d64path)
     s_selIndex   = 0;
     s_topIndex   = 0;
 
+    const bool   isD81   = disk_is_d81(d64path);
+    const char * diskTag = isD81 ? "D81" : "D64";
+
     BrowserEntry & up = s_entries[s_entryCount++];
     snprintf(up.name, sizeof(up.name), "..");
     snprintf(up.disp, sizeof(up.disp), "[..] Back to SD directory");
@@ -480,18 +523,19 @@ static void scan_d64_image(const char * d64path)
 
     FILE * f = fopen(d64path, "rb");
     if (!f) {
-        snprintf(s_statusMsg, sizeof(s_statusMsg), "Error opening D64");
+        snprintf(s_statusMsg, sizeof(s_statusMsg), "Error opening %s", diskTag);
         return;
     }
 
-    uint8_t track  = 18;
-    uint8_t sector = 1;
+    uint8_t track  = 0;
+    uint8_t sector = 0;
+    disk_dir_start(f, isD81, &track, &sector);
     uint8_t secBuf[256];
     int     guard  = 0;
 
-    while (track != 0 && guard < 32 && s_entryCount < MAX_BROWSER_ENTRIES) {
+    while (track != 0 && guard < 64 && s_entryCount < MAX_BROWSER_ENTRIES) {
         ++guard;
-        long ofs = d64_track_sector_offset(track, sector);
+        long ofs = disk_track_sector_offset(isD81, track, sector);
         if (ofs < 0 || fseek(f, ofs, SEEK_SET) != 0 || fread(secBuf, 1, 256, f) != 256) {
             break;
         }
@@ -533,8 +577,8 @@ static void scan_d64_image(const char * d64path)
     }
 
     fclose(f);
-    const unsigned prgCount = (s_entryCount > 0) ? (unsigned)((s_entryCount - 1) & 0xFF) : 0u;
-    snprintf(s_statusMsg, sizeof(s_statusMsg), "D64 (%u PRG) | ENTER: Run", prgCount);
+    const unsigned prgCount = (s_entryCount > 0) ? (unsigned)(s_entryCount - 1) : 0u;
+    snprintf(s_statusMsg, sizeof(s_statusMsg), "%s (%u PRG) | ENTER: Run", diskTag, prgCount);
 }
 
 static void scan_sd_directory(void)
@@ -597,6 +641,11 @@ static void scan_sd_directory(void)
             snprintf(item.name, sizeof(item.name), "%.63s", de->d_name);
             snprintf(item.disp, sizeof(item.disp), "[D64] %.30s", de->d_name);
             item.kind = ENTRY_D64_FILE;
+        } else if (has_ext_ci(de->d_name, ".d81")) {
+            BrowserEntry & item = s_entries[s_entryCount++];
+            snprintf(item.name, sizeof(item.name), "%.63s", de->d_name);
+            snprintf(item.disp, sizeof(item.disp), "[D81] %.30s", de->d_name);
+            item.kind = ENTRY_D81_FILE;
         }
     }
     closedir(dir);
@@ -620,7 +669,9 @@ static void render_osd_menu(void)
     char pathLine[41];
     if (s_inD64View) {
         const char * base = strrchr(s_mountedD64, '/');
-        snprintf(pathLine, sizeof(pathLine), "D64: %.34s", base ? (base + 1) : s_mountedD64);
+        snprintf(pathLine, sizeof(pathLine), "%s: %.34s",
+                 disk_is_d81(s_mountedD64) ? "D81" : "D64",
+                 base ? (base + 1) : s_mountedD64);
     } else {
         snprintf(pathLine, sizeof(pathLine), "DIR: %.34s", s_curDir);
     }
@@ -638,7 +689,7 @@ static void render_osd_menu(void)
     }
 
     if (s_entryCount == 0) {
-        osd_print(3, 10, "No .PRG / .D64 files found", 1, 6);
+        osd_print(3, 10, "No .PRG/.D64/.D81 files found", 1, 6);
         osd_print(3, 12, "Copy files to /sdcard/c64", 15, 6);
     } else {
         for (int i = 0; i < LIST_ROWS; ++i) {
@@ -659,7 +710,8 @@ static void render_osd_menu(void)
 
     osd_fill_row(22, '-', 14, 6);
     char cfgLine[41];
-    snprintf(cfgLine, sizeof(cfgLine), "F9:Kbd(%s) F10:VGA(%s) F11:Joy(%d)",
+    snprintf(cfgLine, sizeof(cfgLine), "F8:Perf:%s F9:Kbd:%s F10:%s F11:J%d",
+             s_perfLogEnabled ? "ON" : "OFF",
              s_useItalianLayout ? "IT" : "US",
              s_use60HzVga ? "60Hz" : "75Hz",
              emu_SwapJoysticks(1));
@@ -707,15 +759,16 @@ static bool extract_d64_chain(const char * d64path, uint8_t track, uint8_t secto
         return false;
     }
 
+    const bool isD81     = disk_is_d81(d64path);
     uint8_t  secBuf[256];
     bool     firstSector = true;
     uint32_t written     = 0;
     uint16_t loadAddr    = 0x0801;
     int      guard       = 0;
 
-    while (track != 0 && guard < 800) {
+    while (track != 0 && guard < 1024) {
         ++guard;
-        long ofs = d64_track_sector_offset(track, sector);
+        long ofs = disk_track_sector_offset(isD81, track, sector);
         if (ofs < 0 || fseek(f, ofs, SEEK_SET) != 0 || fread(secBuf, 1, 256, f) != 256) {
             fclose(f);
             return false;
@@ -766,7 +819,8 @@ static bool stage_prg_from_d64(const char * d64path, uint8_t track, uint8_t sect
     s_hasPendingPrg      = true;
     s_coldResetPending   = true;
     c64_bridge_iec_reset();
-    ESP_LOGI(TAG, "Staged D64 PRG (T%u/S%u): $%04X (%u bytes)", track, sector, loadAddr, (unsigned)len);
+    ESP_LOGI(TAG, "Staged %s PRG (T%u/S%u): $%04X (%u bytes)",
+             disk_is_d81(d64path) ? "D81" : "D64", track, sector, loadAddr, (unsigned)len);
     return true;
 }
 
@@ -998,6 +1052,14 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                 }
                 break;
 
+            case fabgl::VK_F8:
+                s_perfLogEnabled = !s_perfLogEnabled;
+                save_preferences();
+                snprintf(s_statusMsg, sizeof(s_statusMsg), "Perf log: %s",
+                         s_perfLogEnabled ? "ON" : "OFF");
+                needRedraw = true;
+                break;
+
             case fabgl::VK_F9:
                 s_useItalianLayout = !s_useItalianLayout;
                 kb->setLayout(s_useItalianLayout ? &fabgl::ItalianLayout : &fabgl::USLayout);
@@ -1063,7 +1125,7 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                         snprintf(s_curDir, sizeof(s_curDir), "%s", nextDir);
                         scan_sd_directory();
                         needRedraw = true;
-                    } else if (sel.kind == ENTRY_D64_FILE) {
+                    } else if (sel.kind == ENTRY_D64_FILE || sel.kind == ENTRY_D81_FILE) {
                         snprintf(s_mountedD64, sizeof(s_mountedD64), "%.188s/%.63s", s_curDir, sel.name);
                         snprintf(s_selectedFile, sizeof(s_selectedFile), "%s", sel.name);
                         s_inD64View = true;
@@ -1088,7 +1150,7 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                             kb->emptyVirtualKeyQueue();
                             return;
                         }
-                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Error reading D64 track!");
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Error reading disk track!");
                         needRedraw = true;
                     }
                 }
@@ -1263,17 +1325,19 @@ void c64_bridge_pace_frame(void)
         }
         ++s_statFrames;
         if (s_statFrames >= 250) {
-            const int64_t  elapsedUs = now - s_statWindowUs;
-            const uint32_t sidUs     = __atomic_exchange_n(&s_sidUsAccum, 0, __ATOMIC_RELAXED);
-            const double   fps       = (elapsedUs > 0) ? ((double)s_statFrames * 1000000.0 / (double)elapsedUs) : 0.0;
-            const double   avgWorkMs = (double)s_workUsAccum / ((double)s_statFrames * 1000.0);
-            const double   maxWorkMs = (double)s_maxWorkUs / 1000.0;
-            const double   avgSidMs  = (double)sidUs / ((double)s_statFrames * 1000.0);
-            uint8_t        gmode     = 0;
-            uint8_t        sprMask   = 0;
-            c64_GetVicPerfState(&gmode, &sprMask);
-            ESP_LOGI(TAG, "Perf: %.1f fps | emu=%.1fms (max=%.1fms) | sid=%.1fms/f | mode=%u spr=0x%02X",
-                     fps, avgWorkMs, maxWorkMs, avgSidMs, (unsigned)gmode, (unsigned)sprMask);
+            const uint32_t sidUs = __atomic_exchange_n(&s_sidUsAccum, 0, __ATOMIC_RELAXED);
+            if (s_perfLogEnabled) {
+                const int64_t elapsedUs = now - s_statWindowUs;
+                const double  fps       = (elapsedUs > 0) ? ((double)s_statFrames * 1000000.0 / (double)elapsedUs) : 0.0;
+                const double  avgWorkMs = (double)s_workUsAccum / ((double)s_statFrames * 1000.0);
+                const double  maxWorkMs = (double)s_maxWorkUs / 1000.0;
+                const double  avgSidMs  = (double)sidUs / ((double)s_statFrames * 1000.0);
+                uint8_t       gmode     = 0;
+                uint8_t       sprMask   = 0;
+                c64_GetVicPerfState(&gmode, &sprMask);
+                ESP_LOGI(TAG, "Perf: %.1f fps | emu=%.1fms (max=%.1fms) | sid=%.1fms/f | mode=%u spr=0x%02X",
+                         fps, avgWorkMs, maxWorkMs, avgSidMs, (unsigned)gmode, (unsigned)sprMask);
+            }
             s_statWindowUs = now;
             s_workUsAccum  = 0;
             s_maxWorkUs    = 0;
@@ -1557,12 +1621,14 @@ static bool find_d64_entry(const char * d64path, const char * cleanName,
         return false;
     }
 
-    uint8_t t = 18, s = 1, secBuf[256];
+    const bool isD81 = disk_is_d81(d64path);
+    uint8_t t = 0, s = 0, secBuf[256];
+    disk_dir_start(df, isD81, &t, &s);
     uint8_t foundT = 0, foundS = 0, foundType = 0;
     uint8_t fbT = 0, fbS = 0, fbType = 0;
 
-    for (int guard = 0; t != 0 && guard < 32 && foundT == 0; ++guard) {
-        long ofs = d64_track_sector_offset(t, s);
+    for (int guard = 0; t != 0 && guard < 64 && foundT == 0; ++guard) {
+        long ofs = disk_track_sector_offset(isD81, t, s);
         if (ofs < 0 || fseek(df, ofs, SEEK_SET) != 0 || fread(secBuf, 1, 256, df) != 256) {
             break;
         }
@@ -1635,12 +1701,13 @@ int c64_bridge_kernal_load(const char * req_name,
     cleanName[copyLen] = '\0';
     logName[copyLen]   = '\0';
 
-    ESP_LOGI(TAG, "KERNAL LOAD: name=\"%s\" len=%u sa=%u req=$%04X verify=%d d64=\"%s\"",
+    ESP_LOGI(TAG, "KERNAL LOAD: name=\"%s\" len=%u sa=%u req=$%04X verify=%d img=\"%s\"",
              logName, (unsigned)req_len, (unsigned)secondary_addr, req_load_addr,
              verify_only ? 1 : 0, s_mountedD64[0] ? s_mountedD64 : "(none)");
 
-    /* 1. If a .d64 image is currently mounted, only search inside that .d64 */
+    /* 1. If a .d64 / .d81 disk image is currently mounted, only search inside that image */
     if (s_mountedD64[0] != '\0') {
+        const char * diskTag = disk_is_d81(s_mountedD64) ? "D81" : "D64";
         uint8_t foundT = 0, foundS = 0, foundType = 0;
         if (find_d64_entry(s_mountedD64, cleanName, &foundT, &foundS, &foundType)) {
             uint16_t hdrLoadAddr = 0;
@@ -1655,13 +1722,13 @@ int c64_bridge_kernal_load(const char * req_name,
                 }
                 *out_load_addr = dstAddr;
                 *out_end_addr  = (uint16_t)(dstAddr + n);
-                ESP_LOGI(TAG, "KERNAL LOAD hit D64 T%u/S%u (type=%u) -> $%04X..$%04X (%u bytes)%s",
-                         foundT, foundS, foundType, dstAddr, *out_end_addr, (unsigned)n,
+                ESP_LOGI(TAG, "KERNAL LOAD hit %s T%u/S%u (type=%u) -> $%04X..$%04X (%u bytes)%s",
+                         diskTag, foundT, foundS, foundType, dstAddr, *out_end_addr, (unsigned)n,
                          verify_only ? " [VERIFY]" : "");
                 return 1;
             }
         }
-        ESP_LOGI(TAG, "KERNAL LOAD: \"%s\" NOT FOUND in D64", logName);
+        ESP_LOGI(TAG, "KERNAL LOAD: \"%s\" NOT FOUND in %s", logName, diskTag);
         return 0;
     }
 
@@ -1784,7 +1851,8 @@ static bool extract_d64_chain_raw(const char * d64path, uint8_t track, uint8_t s
         return false;
     }
 
-    constexpr uint32_t MAX_CHAIN_BYTES = 200u * 1024u;
+    const bool isD81 = disk_is_d81(d64path);
+    constexpr uint32_t MAX_CHAIN_BYTES = 512u * 1024u;
     uint32_t cap = 4096;
     uint8_t * buf = iec_alloc(cap);
     if (!buf) {
@@ -1797,9 +1865,9 @@ static bool extract_d64_chain_raw(const char * d64path, uint8_t track, uint8_t s
     int      guard   = 0;
     bool     ok      = false;
 
-    while (track != 0 && guard < 800) {
+    while (track != 0 && guard < 3200) {
         ++guard;
-        long ofs = d64_track_sector_offset(track, sector);
+        long ofs = disk_track_sector_offset(isD81, track, sector);
         if (ofs < 0 || fseek(f, ofs, SEEK_SET) != 0 || fread(secBuf, 1, 256, f) != 256) {
             break;
         }
@@ -1850,14 +1918,15 @@ static bool build_d64_directory_prg(const char * d64path, uint8_t ** outBuf, uin
     if (!f) {
         return false;
     }
-    uint8_t bam[256];
-    const long bamOfs = d64_track_sector_offset(18, 0);
-    if (bamOfs < 0 || fseek(f, bamOfs, SEEK_SET) != 0 || fread(bam, 1, 256, f) != 256) {
+    const bool isD81 = disk_is_d81(d64path);
+    uint8_t hdr[256];
+    const long hdrOfs = disk_track_sector_offset(isD81, isD81 ? 40 : 18, 0);
+    if (hdrOfs < 0 || fseek(f, hdrOfs, SEEK_SET) != 0 || fread(hdr, 1, 256, f) != 256) {
         fclose(f);
         return false;
     }
 
-    constexpr uint32_t DIR_CAP = 16384;
+    constexpr uint32_t DIR_CAP = 24576;
     uint8_t * buf = iec_alloc(DIR_CAP);
     if (!buf) {
         fclose(f);
@@ -1871,6 +1940,9 @@ static bool build_d64_directory_prg(const char * d64path, uint8_t ** outBuf, uin
         }
     };
 
+    const int nameBase = isD81 ? 0x04 : 0x90;
+    const int idBase   = isD81 ? 0x16 : 0xA2;
+
     // BASIC load address $0401 + disk header line
     push(0x01); push(0x04);
     push(0x01); push(0x01); // dummy link
@@ -1878,35 +1950,52 @@ static bool build_d64_directory_prg(const char * d64path, uint8_t ** outBuf, uin
     push(0x12);             // RVS ON
     push('"');
     for (int i = 0; i < 16; ++i) {
-        const uint8_t c = bam[0x90 + i];
+        const uint8_t c = hdr[nameBase + i];
         push((c == 0xA0 || c == 0x00) ? ' ' : c);
     }
     push('"');
     push(' ');
     for (int i = 0; i < 5; ++i) {
-        const uint8_t c = bam[0xA2 + i];
+        const uint8_t c = hdr[idBase + i];
         push((c == 0xA0 || c == 0x00) ? ' ' : c);
     }
     push(0x00);
 
     uint16_t freeBlocks = 0;
-    for (int t = 1; t <= 35; ++t) {
-        if (t != 18) {
-            freeBlocks += bam[4 * t];
+    if (isD81) {
+        uint8_t bam1[256], bam2[256];
+        const long b1Ofs = disk_track_sector_offset(true, 40, 1);
+        const long b2Ofs = disk_track_sector_offset(true, 40, 2);
+        if (b1Ofs >= 0 && fseek(f, b1Ofs, SEEK_SET) == 0 && fread(bam1, 1, 256, f) == 256) {
+            for (int i = 0; i < 39; ++i) { // Tracks 1..39 (exclude system track 40)
+                freeBlocks += bam1[0x10 + i * 6];
+            }
+        }
+        if (b2Ofs >= 0 && fseek(f, b2Ofs, SEEK_SET) == 0 && fread(bam2, 1, 256, f) == 256) {
+            for (int i = 0; i < 40; ++i) { // Tracks 41..80
+                freeBlocks += bam2[0x10 + i * 6];
+            }
+        }
+    } else {
+        for (int t = 1; t <= 35; ++t) {
+            if (t != 18) {
+                freeBlocks += hdr[4 * t];
+            }
         }
     }
 
-    static const char * const kTypeStr[4] = {"DEL", "SEQ", "PRG", "USR"};
-    uint8_t t = 18, s = 1, secBuf[256];
-    for (int guard = 0; t != 0 && guard < 32 && pos + 64 < DIR_CAP; ++guard) {
-        const long ofs = d64_track_sector_offset(t, s);
+    static const char * const kTypeStr[6] = {"DEL", "SEQ", "PRG", "USR", "REL", "CBM"};
+    uint8_t t = 0, s = 0, secBuf[256];
+    disk_dir_start(f, isD81, &t, &s);
+    for (int guard = 0; t != 0 && guard < 64 && pos + 64 < DIR_CAP; ++guard) {
+        const long ofs = disk_track_sector_offset(isD81, t, s);
         if (ofs < 0 || fseek(f, ofs, SEEK_SET) != 0 || fread(secBuf, 1, 256, f) != 256) {
             break;
         }
         for (int i = 0; i < 8 && pos + 48 < DIR_CAP; ++i) {
             const uint8_t * ent   = &secBuf[i * 32];
             const uint8_t   ftype = ent[2] & 0x07;
-            if (ftype < 1 || ftype > 3 || ent[3] == 0) {
+            if (ftype < 1 || ftype > 5 || ent[3] == 0) {
                 continue;
             }
             const uint16_t blocks = (uint16_t)(ent[30] | (ent[31] << 8));
@@ -2008,7 +2097,7 @@ static void iec_open_channel(uint8_t sa)
 
     if (s_mountedD64[0] == '\0') {
         iec_set_error("74,DRIVE NOT READY,00,00\r");
-        ESP_LOGI(TAG, "IEC OPEN sa=%u name=\"%s\" -> no D64 mounted", (unsigned)sa, logName);
+        ESP_LOGI(TAG, "IEC OPEN sa=%u name=\"%s\" -> no disk image mounted", (unsigned)sa, logName);
         return;
     }
 
@@ -2022,8 +2111,8 @@ static void iec_open_channel(uint8_t sa)
             s_iecCh[sa].isDirectBuf = false;
             s_iecCh[sa].open        = true;
             iec_set_error("00, OK,00,00\r");
-            ESP_LOGI(TAG, "IEC OPEN sa=%u name=\"%s\" -> D64 directory (%u bytes)",
-                     (unsigned)sa, logName, (unsigned)len);
+            ESP_LOGI(TAG, "IEC OPEN sa=%u name=\"%s\" -> %s directory (%u bytes)",
+                     (unsigned)sa, logName, disk_is_d81(s_mountedD64) ? "D81" : "D64", (unsigned)len);
             return;
         }
         iec_set_error("74,DRIVE NOT READY,00,00\r");
@@ -2089,7 +2178,7 @@ static void iec_exec_dos_cmd(void)
             return;
         }
         const uint8_t chIdx = (uint8_t)(vals[0] & 0x0Fu);
-        const long ofs = d64_track_sector_offset((uint8_t)vals[2], (uint8_t)vals[3]);
+        const long ofs = disk_track_sector_offset(disk_is_d81(s_mountedD64), (uint8_t)vals[2], (uint8_t)vals[3]);
         if (ofs < 0) {
             iec_set_error("66,ILLEGAL TRACK OR SECTOR,00,00\r");
             return;
@@ -2142,7 +2231,9 @@ static void iec_exec_dos_cmd(void)
     }
 
     if (strncasecmp(cmdBuf, "UI", 2) == 0 || strncasecmp(cmdBuf, "UJ", 2) == 0) {
-        iec_set_error("73,CBM DOS V2.6 1541,00,00\r");
+        iec_set_error(disk_is_d81(s_mountedD64)
+                          ? "73,COPYRIGHT CBM DOS V10 1581,00,00\r"
+                          : "73,CBM DOS V2.6 1541,00,00\r");
         return;
     }
 

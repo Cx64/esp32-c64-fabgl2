@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and firmware versioning is tracked in [`version.txt`](version.txt).
 
+## [0.5] - 2026-11-28
+
+### Added
+- Commodore 1581 `.d81` (800 KB, 80 tracks × 40 sectors) disk image support across the `F12` OSD browser (`[D81]`, up to 320 entries in PSRAM), instant PRG autoload, Kernal `LOAD` (`$FFD5`), and Virtual IEC Device 8 (`OPEN`/`CHKIN`/`CHRIN`/`CLOSE`, `LOAD"$",8` using `T40/S0` header and `T40/S1`+`T40/S2` BAM free blocks, `U1`/`B-R` direct sector reads, and `73,COPYRIGHT CBM DOS V10 1581,00,00` on `UI`/`UJ`; hardware-verified on *Turrican II* `.d81` at locked `50.1 fps`).
+- `F8` toggle inside the `F12` OSD menu for 5-second serial `Perf:` telemetry (OFF by default, persisted in NVS under `"perf_log"`).
+
+### Changed
+- Updated `README.md` and `GEMINI.md` to document `.d81` disk image support and the `F8` OSD `Perf:` toggle.
+
 ## [0.4] - 2026-11-28
 
 ### Fixed
