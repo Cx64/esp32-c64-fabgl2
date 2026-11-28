@@ -1,0 +1,145 @@
+# esp32-c64-fabgl2
+
+A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Flash, PSRAM), ported from MCUME (`esp32c64` / Teensy64 + reSID) to **pure ESP-IDF v6.x (CMake)** using **FabGL2**, with zero Arduino dependencies.
+
+## Features
+
+- **Full C64 Emulation Core**: MOS 6510 CPU, VIC-II scanline renderer, CIA1/CIA2, PLA memory banking, and **reSID** audio synthesis at `22050 Hz` mono.
+- **Flicker-Free VGA Output**: Uses `fabgl::VGADirectController` with a `320x200` active viewport on `QVGA_320x240_60Hz` (`60 Hz`) by default, switchable to `VGA_320x200_75Hz` (`75 Hz`) via `F10` in the OSD menu (saved in NVS).
+- **Isolated Dual-Core Architecture**:
+  - **CPU1**: Dedicated 100% to `VGADirectController::ISRHandler` (`IRAM_ATTR`, 4 scanlines per callback). To prevent PSRAM cache stalls inside the VGA interrupt, completed scanlines are packed into a compact 31.25 KB 4-bit nibble index buffer in internal SRAM (`160 B/line`) and expanded on the fly via a precomputed RGB222 pair LUT—without allocating a full RGB222 framebuffer in internal DRAM.
+  - **CPU0**: Configured via `CONFIG_ESP_MAIN_TASK_AFFINITY_CPU0=y` to run C64 CPU/VIC/reSID emulation, PS/2 keyboard polling, MicroSD SPI transfers, and DAC DMA.
+- **PS/2 Input with Italian & US Layouts**: Driven by `fabgl::PS2Controller` (`PS2Preset::KeyboardPort0_MousePort1`) on the ULP FSM coprocessor. Defaults to **Italian (`IT`) layout** (switchable between `IT` and `US` with `F9` in the OSD menu, saved in NVS), with full C64 8×8 keyboard matrix mapping and Joystick Port 2 emulation.
+- **OSD File Browser (`F12`) & Kernal Loader**: Browse `.prg` files, subdirectories, and `.d64` disk images on MicroSD (`/sdcard/c64` or `/sdcard`). Selecting a program triggers a cold reset and injects the PRG into C64 RAM once `READY.` appears, queuing `RUN`. Also includes a Kernal `LOAD` trap for device `8` / `1`.
+- **ESP-IDF v6 Continuous DAC Audio**: Mono output strictly on **`GPIO 25`** (`DAC_CHANNEL_MASK_CH0`, `DAC_DIGI_CLK_SRC_DEFAULT`) via `driver/dac_continuous.h` so it never conflicts with the VGA APLL or PS/2 Mouse `CLK` (`GPIO 26`).
+- **ESP32 Rev `v1.0` Compatibility**: Built with `CONFIG_SPIRAM=y`, `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`, and `CONFIG_SPIRAM_CACHE_WORKAROUND=y` for reliable PSRAM access on the `ESP32-PICO-D4`.
+
+## Hardware & Pinout (LilyGO TTGO VGA32)
+
+| Subsystem | Signal / Pin | GPIO | Notes |
+| :--- | :--- | :--- | :--- |
+| **VGA (RGB222)** | Red (MSB, LSB) | `GPIO 22`, `GPIO 21` | Standard TTGO VGA32 6-bit VGA |
+| | Green (MSB, LSB) | `GPIO 19`, `GPIO 18` | |
+| | Blue (MSB, LSB) | `GPIO 5`, `GPIO 4` | |
+| | HSync, VSync | `GPIO 23`, `GPIO 15` | |
+| **PS/2 Port 0 (Keyboard)** | `CLK`, `DATA` | `GPIO 33`, `GPIO 32` | Handled by ULP FSM (`CONFIG_ULP_COPROC_ENABLED=y`) |
+| **PS/2 Port 1 (Mouse)** | `CLK`, `DATA` | `GPIO 26`, `GPIO 27` | Reserved for PS/2 Port 1 |
+| **Audio DAC (Mono)** | `DAC_CHAN_0` | `GPIO 25` | `GPIO 26` is **never** used by DAC |
+| **MicroSD (`SPI2_HOST`)** | `MOSI`, `MISO`, `CLK`, `CS` | `GPIO 12`, `GPIO 2`, `GPIO 14`, `GPIO 13` | FAT32 mounted at `/sdcard` (`MISO` pull-up enabled) |
+
+## Controls & Keyboard Mapping
+
+### Emulation Mode
+
+| Key / Combination | Function |
+| :--- | :--- |
+| **`F12`** | Open / close OSD file selector |
+| **`Arrow Keys` + `Ctrl`** (or Numpad `0` / `Ins`) | Joystick Port 2 directions + Fire |
+| **`Left Alt` + `Arrow Keys`** | C64 Cursor keys (`CRSR` Up/Down/Left/Right) for BASIC editing |
+| **`F11`** | Swap Joystick Port 1 / Port 2 |
+| **`F1` – `F8`** | C64 Function keys `F1` – `F8` |
+| **`Esc`** | `RUN/STOP` |
+| **`Tab`** | C64 `CTRL` key |
+| **`Win` / `GUI`** | Commodore (`C=`) key |
+| **`Home`** / **`Shift + Home`** | `HOME` / `CLR` |
+| **`Backspace`** / **`Del`** | `DEL` |
+| **`Ins`** | `INST` (`Shift + DEL`) |
+| **`PageUp`** | `RESTORE` (NMI) |
+| **`Ctrl + Alt + Del`** | Cold Reset C64 |
+
+> **Italian Layout Note**: `AltGr` (`Right Alt`) is kept free for Italian third-level characters (`AltGr + ò` → `@`, `AltGr + è` → `[`, `AltGr + +` → `]`, `AltGr + à` → `#`, `AltGr + 5` → `~`), with direct fallbacks on accented keys (`ò` → `@`, `è` → `[`, `é` → `]`, `à` → `#`, `ù` → `£`, `ì` → `^`).
+
+### OSD File Browser (`F12`)
+
+| Key | Action |
+| :--- | :--- |
+| **`Up` / `Down`** | Move selection up / down |
+| **`Left` / `Right` / `PgUp` / `PgDn`** | Jump 10 items |
+| **`Enter`** | Open folder or `.d64` image / load and run `.prg` |
+| **`Backspace`** | Go back to parent folder / exit `.d64` view |
+| **`F9`** | Toggle keyboard layout (`IT` ↔ `US`, persisted in NVS) |
+| **`F10`** | Toggle VGA timing (`60Hz` ↔ `75Hz`, persisted in NVS) |
+| **`F11`** | Swap Joystick Port 1 / Port 2 |
+| **`Esc` / `F12`** | Close OSD |
+
+## MicroSD Card Setup
+
+1. Format a MicroSD card as **FAT32**.
+2. Place your `.prg` and `.d64` files inside `/c64` on the card (if `/sdcard/c64` exists, the browser opens it automatically; otherwise it falls back to `/sdcard`).
+3. Insert the card into the TTGO VGA32 slot and press **`F12`** while running to browse and launch programs.
+
+## Building & Flashing
+
+### Prerequisites
+
+- **ESP-IDF v6.x** (tested with `v6.1.1`)
+- **FabGL2** placed alongside this repository directory (`../FabGL2/components/fabgl` or `../FabGL2-main`, automatically detected by [`CMakeLists.txt`](CMakeLists.txt))
+
+### Clone & Build
+
+```bash
+git clone https://github.com/Cx64/esp32-c64-fabgl2.git
+cd esp32-c64-fabgl2
+```
+
+Activate ESP-IDF and build/flash:
+
+**Bash / Zsh:**
+```bash
+source /opt/esp-idf/export.sh
+idf.py build
+idf.py -p /dev/ttyACM0 flash monitor
+```
+
+**Fish:**
+```fish
+source /opt/esp-idf/export.fish
+idf.py build
+idf.py -p /dev/ttyACM0 flash monitor
+```
+
+*(Replace `/dev/ttyACM0` with your board's serial port, e.g. `/dev/ttyUSB0` or `COMx`.)*
+
+## Partition Table
+
+Defined in [`partitions.csv`](partitions.csv) for 4 MB Flash and compatible with SD multi-boot bootloaders:
+
+| Label | Type | SubType | Offset | Size |
+| :--- | :--- | :--- | :--- | :--- |
+| `nvs` | `data` | `nvs` | `0x9000` | `0x5000` (20 KB) |
+| `otadata` | `data` | `ota` | `0xe000` | `0x2000` (8 KB) |
+| `factory` | `app` | `factory` | `0x10000` | `0x100000` (1 MB) |
+| `ota_0` | `app` | `ota_0` | `0x110000` | `0x2E0000` (~2.87 MB) |
+
+## Versioning
+
+The firmware version is tracked in [`version.txt`](version.txt) (currently `0.1`), which ESP-IDF automatically embeds into the application descriptor (`App version` at boot and in the `F12` OSD header). Release notes are maintained in [`CHANGELOG.md`](CHANGELOG.md). To bump the version, update [`version.txt`](version.txt) and [`CHANGELOG.md`](CHANGELOG.md) (and optionally create a matching Git tag, e.g. `git tag v0.2`).
+
+## Project Structure
+
+- [`CMakeLists.txt`](CMakeLists.txt) — Root ESP-IDF CMake project configuration and FabGL2 component discovery
+- [`version.txt`](version.txt) — Application version string read by ESP-IDF at build time
+- [`CHANGELOG.md`](CHANGELOG.md) — Release history and changelog
+- [`sdkconfig.defaults`](sdkconfig.defaults) — Default configuration (4 MB Flash, PSRAM + rev1 cache workaround, `CPU0` main task affinity, ULP FSM, FATFS LFN)
+- [`partitions.csv`](partitions.csv) — Custom 4 MB partition table (`factory` + `ota_0`)
+- [`GEMINI.md`](GEMINI.md) — Hardware and architectural constraints for TTGO VGA32
+- [`main/c64_fabgl_bridge.h`](main/c64_fabgl_bridge.h) / [`main/c64_fabgl_bridge.cpp`](main/c64_fabgl_bridge.cpp) — FabGL2 VGA/PS2 bridge, OSD browser, `.prg`/`.d64` loader, MicroSD SPI mount, and `dac_continuous` audio output
+- [`main/go.cpp`](main/go.cpp) — Dual-core task orchestration (`CPU0` I/O & audio task alongside C64 main loop)
+- [`main/emuapi.cpp`](main/emuapi.cpp) — Emulator hardware abstraction layer adapted to the FabGL2 bridge
+- [`main/AudioPlaySystem.cpp`](main/AudioPlaySystem.cpp) — Audio mixer routed through `c64_bridge_audio_*`
+- `main/reSID/` — reSID C++ SID sound synthesis engine
+
+## Built With
+
+- **AI Development Environment**: [Google Antigravity](https://antigravity.google/) (`agy`)
+- **LLM**: Google Gemini (Gemini 4)
+- **Framework & SDK**: ESP-IDF v6.x (CMake) + FabGL2
+
+## Credits & License
+
+- **MCUME (`esp32c64`)** by Jean-Marc Harvengt
+- **Teensy64** by Frank Bösing
+- **reSID** by Dag Lem
+- **FabGL / FabGL2** display and PS/2 drivers
+
+This project is licensed under the **GNU General Public License v3.0** — see [`LICENSE`](LICENSE) for details.

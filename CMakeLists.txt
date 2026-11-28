@@ -14,3 +14,7 @@ endif()
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 idf_build_set_property(MINIMAL_BUILD ON)
 project(esp32-c64-fabgl2)
+
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/version.txt")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/version.txt")
+endif()

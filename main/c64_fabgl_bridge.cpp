@@ -16,6 +16,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "esp_app_desc.h"
 #include "esp_timer.h"
 #include "esp_vfs_fat.h"
 #include "nvs.h"
@@ -608,7 +609,11 @@ static void render_osd_menu(void)
 {
     osd_clear(14, 6); // Light blue on C64 blue
     osd_fill_row(0, ' ', 1, 14);
-    osd_print(2, 0, "**** C64 FABGL2 FILE SELECTOR ****", 1, 14);
+    char titleLine[41];
+    snprintf(titleLine, sizeof(titleLine), "** C64 FABGL2 v%.8s FILE SELECTOR **",
+             esp_app_get_description()->version);
+    const int titleCol = ((int)OSD_COLS - (int)strlen(titleLine)) / 2;
+    osd_print(titleCol > 0 ? titleCol : 0, 0, titleLine, 1, 14);
 
     char pathLine[41];
     if (s_inD64View) {

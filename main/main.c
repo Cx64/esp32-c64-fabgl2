@@ -2,6 +2,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_system.h"
+#include "esp_app_desc.h"
 #include "nvs_flash.h"
 
 #include "go.h"
@@ -15,7 +16,8 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(ret);
 
-    printf("ESP32 C64 Emulator (FabGL2 / ESP-IDF v6.x) starting...\n");
+    printf("ESP32 C64 Emulator v%s (FabGL2 / ESP-IDF v6.x) starting...\n",
+           esp_app_get_description()->version);
 
     setup();
     while (1) {

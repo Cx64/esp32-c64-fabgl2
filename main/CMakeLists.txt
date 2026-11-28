@@ -48,6 +48,7 @@ idf_component_register(
         esp_timer
         nvs_flash
         spi_flash
+        esp_app_format
 )
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE VERSION="0.16")
