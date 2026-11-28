@@ -10,7 +10,7 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
   - **CPU1**: Dedicated 100% to `VGADirectController::ISRHandler` (`IRAM_ATTR`, 4 scanlines per callback). To prevent PSRAM cache stalls inside the VGA interrupt, completed scanlines are packed into a compact 31.25 KB 4-bit nibble index buffer in internal SRAM (`160 B/line`) and expanded on the fly via a precomputed RGB222 pair LUT—without allocating a full RGB222 framebuffer in internal DRAM.
   - **CPU0**: Configured via `CONFIG_ESP_MAIN_TASK_AFFINITY_CPU0=y` to run C64 CPU/VIC/reSID emulation, PS/2 keyboard polling, MicroSD SPI transfers, and DAC DMA.
 - **PS/2 Input with Italian & US Layouts**: Driven by `fabgl::PS2Controller` (`PS2Preset::KeyboardPort0_MousePort1`) on the ULP FSM coprocessor. Defaults to **Italian (`IT`) layout** (switchable between `IT` and `US` with `F9` in the OSD menu, saved in NVS), with full C64 8×8 keyboard matrix mapping and Joystick Port 2 emulation.
-- **OSD File Browser (`F12`) & Kernal Loader**: Browse `.prg` files, subdirectories, and `.d64` disk images on MicroSD (`/sdcard/c64` or `/sdcard`). Selecting a program triggers a cold reset and injects the PRG into C64 RAM once `READY.` appears, queuing `RUN`. Also includes a Kernal `LOAD` trap for device `8` / `1`.
+- **OSD File Browser (`F12`) & Virtual 1541 IEC**: Browse `.prg` files, subdirectories, and `.d64` disk images on MicroSD (`/sdcard/c64` or `/sdcard`). Selecting a program triggers a cold reset and injects the PRG into C64 RAM once `READY.` appears, queuing `RUN`. Also provides Virtual 1541 IEC Device 8 Kernal traps (`LOAD`, `OPEN`/`CHKIN`/`CHRIN`/`CLOSE`, directory `"$"`, and `U1`/`B-R` sector reads) for multi-file `.d64` games.
 - **ESP-IDF v6 Continuous DAC Audio**: Mono output strictly on **`GPIO 25`** (`DAC_CHANNEL_MASK_CH0`, `DAC_DIGI_CLK_SRC_DEFAULT`) via `driver/dac_continuous.h` so it never conflicts with the VGA APLL or PS/2 Mouse `CLK` (`GPIO 26`).
 - **ESP32 Rev `v1.0` Compatibility**: Built with `CONFIG_SPIRAM=y`, `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`, and `CONFIG_SPIRAM_CACHE_WORKAROUND=y` for reliable PSRAM access on the `ESP32-PICO-D4`.
 
@@ -68,6 +68,11 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 2. Place your `.prg` and `.d64` files inside `/c64` on the card (if `/sdcard/c64` exists, the browser opens it automatically; otherwise it falls back to `/sdcard`).
 3. Insert the card into the TTGO VGA32 slot and press **`F12`** while running to browse and launch programs.
 
+### Disk & Fastloader Compatibility
+
+- **Supported**: Single-file `.prg` programs and multi-file `.d64` images using standard Kernal/IEC disk routines (`LOAD`, `OPEN`/`CHKIN`/`CHRIN`/`CLOSE`, directory `"$"`, and direct `U1`/`B-R` sector reads)—equivalent to an **SD2IEC** or **VICE with True Drive Emulation disabled**.
+- **Not supported**: **Custom 1541 CPU fastloaders (`M-W` / `M-E`) and True Drive Emulation**. Games or cracks that upload and execute 6502 code inside a real 1541 drive (such as IRQ fastloaders) are not supported; for multi-load titles, use **SD2IEC / Kernal-loader patched `.d64`** images or single-file `.prg` versions.
+
 ## Building & Flashing
 
 ### Prerequisites
@@ -113,7 +118,7 @@ Defined in [`partitions.csv`](partitions.csv) for 4 MB Flash and compatible with
 
 ## Versioning
 
-The firmware version is tracked in [`version.txt`](version.txt) (currently `0.1`), which ESP-IDF automatically embeds into the application descriptor (`App version` at boot and in the `F12` OSD header). Release notes are maintained in [`CHANGELOG.md`](CHANGELOG.md). To bump the version, update [`version.txt`](version.txt) and [`CHANGELOG.md`](CHANGELOG.md) (and optionally create a matching Git tag, e.g. `git tag v0.2`).
+The firmware version is tracked in [`version.txt`](version.txt), which ESP-IDF automatically embeds into the application descriptor (`App version` at boot and in the `F12` OSD header). Release notes are maintained in [`CHANGELOG.md`](CHANGELOG.md). To bump the version, update [`version.txt`](version.txt) and [`CHANGELOG.md`](CHANGELOG.md) (and optionally create a matching Git tag, e.g. `git tag v0.4`).
 
 ## Project Structure
 

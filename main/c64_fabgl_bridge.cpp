@@ -132,7 +132,7 @@ static int  s_entryCount = 0;
 static int  s_selIndex   = 0;
 static int  s_topIndex   = 0;
 static bool s_inD64View  = false;
-static char s_statusMsg[41] = "F12: Chiudi | INVIO: Carica | BS: Su";
+static char s_statusMsg[41] = "F12: Close | ENTER: Load | BS: Up";
 
 /* Pending PRG RAM injection buffer in PSRAM */
 EXT_RAM_BSS_ATTR static uint8_t s_pendingPrgData[65536];
@@ -472,7 +472,7 @@ static void scan_d64_image(const char * d64path)
 
     BrowserEntry & up = s_entries[s_entryCount++];
     snprintf(up.name, sizeof(up.name), "..");
-    snprintf(up.disp, sizeof(up.disp), "[..] Torna alla cartella SD");
+    snprintf(up.disp, sizeof(up.disp), "[..] Back to SD directory");
     up.kind = ENTRY_PARENT_DIR;
     up.d64Track = 0;
     up.d64Sector = 0;
@@ -480,7 +480,7 @@ static void scan_d64_image(const char * d64path)
 
     FILE * f = fopen(d64path, "rb");
     if (!f) {
-        snprintf(s_statusMsg, sizeof(s_statusMsg), "Errore apertura D64");
+        snprintf(s_statusMsg, sizeof(s_statusMsg), "Error opening D64");
         return;
     }
 
@@ -534,7 +534,7 @@ static void scan_d64_image(const char * d64path)
 
     fclose(f);
     const unsigned prgCount = (s_entryCount > 0) ? (unsigned)((s_entryCount - 1) & 0xFF) : 0u;
-    snprintf(s_statusMsg, sizeof(s_statusMsg), "D64 (%u PRG) | INVIO: Avvia", prgCount);
+    snprintf(s_statusMsg, sizeof(s_statusMsg), "D64 (%u PRG) | ENTER: Run", prgCount);
 }
 
 static void scan_sd_directory(void)
@@ -545,7 +545,7 @@ static void scan_sd_directory(void)
     s_inD64View  = false;
 
     if (!s_sdMounted && !mount_sdcard()) {
-        snprintf(s_statusMsg, sizeof(s_statusMsg), "SD non rilevata su /sdcard!");
+        snprintf(s_statusMsg, sizeof(s_statusMsg), "SD card not found on /sdcard!");
         return;
     }
 
@@ -562,7 +562,7 @@ static void scan_sd_directory(void)
         dir = opendir(s_curDir);
     }
     if (!dir) {
-        snprintf(s_statusMsg, sizeof(s_statusMsg), "Impossibile leggere %.18s", s_curDir);
+        snprintf(s_statusMsg, sizeof(s_statusMsg), "Cannot read %.18s", s_curDir);
         return;
     }
 
@@ -604,7 +604,7 @@ static void scan_sd_directory(void)
     if (s_entryCount > 1) {
         qsort(s_entries, s_entryCount, sizeof(BrowserEntry), compare_entries);
     }
-    snprintf(s_statusMsg, sizeof(s_statusMsg), "INVIO:Apri/Avvia  F12/ESC:Ritorna");
+    snprintf(s_statusMsg, sizeof(s_statusMsg), "ENTER:Open/Run  F12/ESC:Back");
 }
 
 static void render_osd_menu(void)
@@ -638,8 +638,8 @@ static void render_osd_menu(void)
     }
 
     if (s_entryCount == 0) {
-        osd_print(3, 10, "Nessun file .PRG / .D64 trovato", 1, 6);
-        osd_print(3, 12, "Copia i file in /sdcard/c64", 15, 6);
+        osd_print(3, 10, "No .PRG / .D64 files found", 1, 6);
+        osd_print(3, 12, "Copy files to /sdcard/c64", 15, 6);
     } else {
         for (int i = 0; i < LIST_ROWS; ++i) {
             const int idx = s_topIndex + i;
@@ -659,7 +659,7 @@ static void render_osd_menu(void)
 
     osd_fill_row(22, '-', 14, 6);
     char cfgLine[41];
-    snprintf(cfgLine, sizeof(cfgLine), "F9:Tast(%s) F10:VGA(%s) F11:Joy(%d)",
+    snprintf(cfgLine, sizeof(cfgLine), "F9:Kbd(%s) F10:VGA(%s) F11:Joy(%d)",
              s_useItalianLayout ? "IT" : "US",
              s_use60HzVga ? "60Hz" : "75Hz",
              emu_SwapJoysticks(1));
@@ -1002,8 +1002,8 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                 s_useItalianLayout = !s_useItalianLayout;
                 kb->setLayout(s_useItalianLayout ? &fabgl::ItalianLayout : &fabgl::USLayout);
                 save_preferences();
-                snprintf(s_statusMsg, sizeof(s_statusMsg), "Layout tastiera: %s",
-                         s_useItalianLayout ? "Italiano (IT)" : "USA (US)");
+                snprintf(s_statusMsg, sizeof(s_statusMsg), "Keyboard layout: %s",
+                         s_useItalianLayout ? "Italian (IT)" : "US");
                 needRedraw = true;
                 break;
 
@@ -1079,7 +1079,7 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                             kb->emptyVirtualKeyQueue();
                             return;
                         }
-                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Errore caricamento PRG!");
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Error loading PRG!");
                         needRedraw = true;
                     } else if (sel.kind == ENTRY_D64_PRG) {
                         snprintf(s_selectedFile, sizeof(s_selectedFile), "%s", sel.name);
@@ -1088,7 +1088,7 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                             kb->emptyVirtualKeyQueue();
                             return;
                         }
-                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Errore lettura traccia D64!");
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Error reading D64 track!");
                         needRedraw = true;
                     }
                 }

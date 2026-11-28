@@ -1,4 +1,4 @@
-# Nota: registriamo tutti i sorgenti di main/, inclusi reSID/*.cpp e reSID/reSID/*.cc
+# Register all sources in main/, including reSID/*.cpp and reSID/reSID/*.cc
 idf_component_register(
     SRCS
         "main.c"
