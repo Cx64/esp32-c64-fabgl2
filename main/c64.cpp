@@ -9,12 +9,12 @@ extern "C" {
 
 #ifdef HAS_SND
 #include "reSID.h"
-EXT_RAM_BSS_ATTR AudioPlaySID playSID;
+AudioPlaySID playSID;
 #endif
 
 using namespace std;
 
-static void oneRasterLine(void)
+static void IRAM_ATTR oneRasterLine(void)
 {
     static unsigned short lc = 1;
 
@@ -148,7 +148,7 @@ void c64_Init(void)
 #endif
 }
 
-void c64_Step(void)
+void IRAM_ATTR c64_Step(void)
 {
     oneRasterLine();
 }
@@ -161,6 +161,16 @@ void c64_Start(char * filename)
 void c64_Input(int bClick)
 {
     (void)bClick;
+}
+
+void c64_GetVicPerfState(uint8_t * out_mode, uint8_t * out_sprites)
+{
+    if (out_mode) {
+        *out_mode = (uint8_t)((cpu.vic.ECM << 2) | (cpu.vic.BMM << 1) | cpu.vic.MCM);
+    }
+    if (out_sprites) {
+        *out_sprites = cpu.vic.R[0x15];
+    }
 }
 
 #ifdef HAS_SND

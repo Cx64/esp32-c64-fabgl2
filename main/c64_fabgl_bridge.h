@@ -44,6 +44,7 @@ bool c64_bridge_audio_init(uint32_t sample_rate_hz);
 void c64_bridge_audio_submit_s16(const int16_t * samples, size_t count);
 void c64_bridge_audio_silence(size_t count);
 void c64_bridge_audio_stop(void);
+void c64_bridge_record_sid_us(uint32_t us);
 
 #ifdef __cplusplus
 }

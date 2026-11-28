@@ -322,9 +322,18 @@ void cia1_clock(int clk) {
 		t = cpu.cia1.R16[0x04/2];
 
 		if (clk > t) { //underflow ?
-			t = cpu.cia1.W16[0x04/2] - (clk - t);
+			const uint16_t reload = cpu.cia1.W16[0x04/2];
+			int32_t rem = clk - t;
+			if (reload == 0) {
+				t = 0;
+			} else if (regFEDC & 0x00080000) {
+				regFEDC &= 0xfffeffff; //One-Shot
+				t = reload;
+			} else {
+				while (rem > reload) rem -= reload;
+				t = reload - rem;
+			}
 			regFEDC |= 0x00000100;
-			if ((regFEDC & 0x00080000)) regFEDC &= 0xfffeffff; //One-Shot
 		}
 		else {
 			t-=clk;
@@ -349,9 +358,18 @@ void cia1_clock(int clk) {
 		t = cpu.cia1.R16[0x06/2];
 
 		if (clk > t) { //underflow ?
-			t = cpu.cia1.W16[0x06/2] - (clk - t);
+			const uint16_t reload = cpu.cia1.W16[0x06/2];
+			int32_t rem = clk - t;
+			if (reload == 0) {
+				t = 0;
+			} else if (regFEDC & 0x08000000) {
+				regFEDC &= 0xfeffffff;
+				t = reload;
+			} else {
+				while (rem > reload) rem -= reload;
+				t = reload - rem;
+			}
 			regFEDC |= 0x00000200;
-			if ((regFEDC & 0x08000000)) regFEDC &= 0xfeffffff;
 		} else {
 			t -= clk;
 		}

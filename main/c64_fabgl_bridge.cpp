@@ -159,6 +159,7 @@ static bool          s_prevCtrlAltDel     = false;
 static dac_continuous_handle_t s_dacHandle  = nullptr;
 static bool                    s_dacStarted = false;
 static uint8_t                 s_dacConvBuf[1024];
+static uint32_t                s_sidUsAccum = 0;
 
 /* =========================================================================
  * NVS Preferences (Keyboard Layout IT/US & VGA 75Hz/60Hz)
@@ -1188,13 +1189,13 @@ const char * c64_bridge_roms_dir(void)
     return s_romsDir;
 }
 
-uint8_t * c64_bridge_line_buffer(int line)
+uint8_t * IRAM_ATTR c64_bridge_line_buffer(int line)
 {
     (void)line;
     return s_vicScratchLine;
 }
 
-void c64_bridge_commit_line(int line)
+void IRAM_ATTR c64_bridge_commit_line(int line)
 {
     pack_line_to_sram(line, s_vicScratchLine);
 }
@@ -1236,21 +1237,61 @@ void c64_bridge_clear_screen(uint8_t color_index)
     memset(s_vicScratchLine, nib, sizeof(s_vicScratchLine));
 }
 
+void c64_bridge_record_sid_us(uint32_t us)
+{
+    __atomic_fetch_add(&s_sidUsAccum, us, __ATOMIC_RELAXED);
+}
+
 void c64_bridge_pace_frame(void)
 {
-    static int64_t s_nextFrameUs = 0;
-    constexpr int64_t PAL_FRAME_US = 19950; // 50.125 Hz PAL C64
+    static int64_t  s_nextFrameUs     = 0;
+    static int64_t  s_lastWorkStartUs = 0;
+    static int64_t  s_statWindowUs    = 0;
+    static uint64_t s_workUsAccum     = 0;
+    static uint32_t s_maxWorkUs       = 0;
+    static uint32_t s_statFrames      = 0;
+    constexpr int64_t PAL_FRAME_US    = 19950; // 50.125 Hz PAL C64
 
     const int64_t now = esp_timer_get_time();
+    if (s_lastWorkStartUs != 0) {
+        const uint32_t workUs = (uint32_t)(now - s_lastWorkStartUs);
+        s_workUsAccum += workUs;
+        if (workUs > s_maxWorkUs) {
+            s_maxWorkUs = workUs;
+        }
+        ++s_statFrames;
+        if (s_statFrames >= 250) {
+            const int64_t  elapsedUs = now - s_statWindowUs;
+            const uint32_t sidUs     = __atomic_exchange_n(&s_sidUsAccum, 0, __ATOMIC_RELAXED);
+            const double   fps       = (elapsedUs > 0) ? ((double)s_statFrames * 1000000.0 / (double)elapsedUs) : 0.0;
+            const double   avgWorkMs = (double)s_workUsAccum / ((double)s_statFrames * 1000.0);
+            const double   maxWorkMs = (double)s_maxWorkUs / 1000.0;
+            const double   avgSidMs  = (double)sidUs / ((double)s_statFrames * 1000.0);
+            uint8_t        gmode     = 0;
+            uint8_t        sprMask   = 0;
+            c64_GetVicPerfState(&gmode, &sprMask);
+            ESP_LOGI(TAG, "Perf: %.1f fps | emu=%.1fms (max=%.1fms) | sid=%.1fms/f | mode=%u spr=0x%02X",
+                     fps, avgWorkMs, maxWorkMs, avgSidMs, (unsigned)gmode, (unsigned)sprMask);
+            s_statWindowUs = now;
+            s_workUsAccum  = 0;
+            s_maxWorkUs    = 0;
+            s_statFrames   = 0;
+        }
+    } else {
+        s_statWindowUs = now;
+    }
+
     if (s_nextFrameUs == 0 || (now - s_nextFrameUs) > 100000) {
-        s_nextFrameUs = now + PAL_FRAME_US;
+        s_nextFrameUs     = now + PAL_FRAME_US;
+        s_lastWorkStartUs = esp_timer_get_time();
         return;
     }
     const int64_t remainUs = s_nextFrameUs - now;
     if (remainUs > 1500) {
         vTaskDelay(pdMS_TO_TICKS((uint32_t)(remainUs / 1000)));
     }
-    s_nextFrameUs += PAL_FRAME_US;
+    s_nextFrameUs    += PAL_FRAME_US;
+    s_lastWorkStartUs = esp_timer_get_time();
 }
 
 void c64_bridge_set_menu_open(bool open)

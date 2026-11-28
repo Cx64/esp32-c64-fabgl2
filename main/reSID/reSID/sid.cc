@@ -18,6 +18,7 @@
 //  ---------------------------------------------------------------------------
 
 #include "sid.h"
+#include "esp_attr.h"
 #include <math.h>
 
 RESID_NAMESPACE_START
@@ -123,7 +124,7 @@ void SID::input(int sample)
 // ----------------------------------------------------------------------------
 // Read sample from audio output.
 // ----------------------------------------------------------------------------
-int SID::output()
+int IRAM_ATTR SID::output()
 {
   const int range = 1 << 16;
   const int half = range >> 1;
@@ -578,7 +579,7 @@ void SID::clock()
 // ----------------------------------------------------------------------------
 // SID clocking - delta_t cycles.
 // ----------------------------------------------------------------------------
-void SID::clock(cycle_count delta_t)
+void IRAM_ATTR SID::clock(cycle_count delta_t)
 {
   int i;
 
@@ -600,52 +601,57 @@ void SID::clock(cycle_count delta_t)
 	voice[2].envelope.clock(delta_t);
 	
   // Clock and synchronize oscillators.
-  // Loop until we reach the current cycle.
-  cycle_count delta_t_osc = delta_t;
-  while (delta_t_osc) {
-    cycle_count delta_t_min = delta_t_osc;
+  if ((voice[0].wave.sync | voice[1].wave.sync | voice[2].wave.sync) == 0) {
+    voice[0].wave.clock(delta_t);
+    voice[1].wave.clock(delta_t);
+    voice[2].wave.clock(delta_t);
+  } else {
+    // Loop until we reach the current cycle.
+    cycle_count delta_t_osc = delta_t;
+    while (delta_t_osc) {
+      cycle_count delta_t_min = delta_t_osc;
 
-    // Find minimum number of cycles to an oscillator accumulator MSB toggle.
-    // We have to clock on each MSB on / MSB off for hard sync to operate
-    // correctly.
-    for (i = 0; i < 3; i++) {
-      WaveformGenerator& wave = voice[i].wave;
+      // Find minimum number of cycles to an oscillator accumulator MSB toggle.
+      // We have to clock on each MSB on / MSB off for hard sync to operate
+      // correctly.
+      for (i = 0; i < 3; i++) {
+        WaveformGenerator& wave = voice[i].wave;
 
-      // It is only necessary to clock on the MSB of an oscillator that is
-      // a sync source and has freq != 0.
-      if (!(wave.sync_dest->sync && wave.freq)) {
-	continue;
+        // It is only necessary to clock on the MSB of an oscillator that is
+        // a sync source and has freq != 0.
+        if (!(wave.sync_dest->sync && wave.freq)) {
+          continue;
+        }
+
+        reg16 freq = wave.freq;
+        reg24 accumulator = wave.accumulator;
+
+        // Clock on MSB off if MSB is on, clock on MSB on if MSB is off.
+        reg24 delta_accumulator =
+          (accumulator & 0x800000 ? 0x1000000 : 0x800000) - accumulator;
+
+        cycle_count delta_t_next = delta_accumulator/freq;
+        if (delta_accumulator%freq) {
+          ++delta_t_next;
+        }
+
+        if (delta_t_next < delta_t_min) {
+          delta_t_min = delta_t_next;
+        }
       }
 
-      reg16 freq = wave.freq;
-      reg24 accumulator = wave.accumulator;
+      // Clock oscillators.
+      voice[0].wave.clock(delta_t_min);
+      voice[1].wave.clock(delta_t_min);
+      voice[2].wave.clock(delta_t_min);
 
-      // Clock on MSB off if MSB is on, clock on MSB on if MSB is off.
-      reg24 delta_accumulator =
-				(accumulator & 0x800000 ? 0x1000000 : 0x800000) - accumulator;
+      // Synchronize oscillators.
+      voice[0].wave.synchronize();
+      voice[1].wave.synchronize();
+      voice[2].wave.synchronize();
 
-      cycle_count delta_t_next = delta_accumulator/freq;
-      if (delta_accumulator%freq) {
-				++delta_t_next;
-      }
-
-      if (delta_t_next < delta_t_min) {
-				delta_t_min = delta_t_next;
-      }
+      delta_t_osc -= delta_t_min;
     }
-
-    // Clock oscillators.
-		voice[0].wave.clock(delta_t_min);
-		voice[1].wave.clock(delta_t_min);
-		voice[2].wave.clock(delta_t_min);
-		
-		
-    // Synchronize oscillators.
-		voice[0].wave.synchronize();
-		voice[1].wave.synchronize();
-		voice[2].wave.synchronize();
-
-    delta_t_osc -= delta_t_min;
   }
 
   // Clock filter.
@@ -671,7 +677,7 @@ void SID::clock(cycle_count delta_t)
 // }
 // 
 // ----------------------------------------------------------------------------
-int SID::clock(cycle_count& delta_t, short* buf, int n)
+int IRAM_ATTR SID::clock(cycle_count& delta_t, short* buf, int n)
 {
   switch (sampling) {
   default:
@@ -686,7 +692,7 @@ int SID::clock(cycle_count& delta_t, short* buf, int n)
 // SID clocking with audio sampling - delta clocking picking nearest sample.
 // ----------------------------------------------------------------------------
 RESID_INLINE
-int SID::clock_fast(cycle_count& delta_t, short* buf, int n)
+int IRAM_ATTR SID::clock_fast(cycle_count& delta_t, short* buf, int n)
 {
   int s = 0;
 

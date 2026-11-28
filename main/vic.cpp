@@ -48,6 +48,7 @@
 
 #include "Teensy64.h"
 #include "vic.h"
+#include "esp_attr.h"
 #include <string.h>
 #include <math.h>
 #include <stdlib.h>
@@ -79,10 +80,80 @@ typedef uint8_t tpixel;
 /*****************************************************************************************************/
 /*****************************************************************************************************/
 
-inline __attribute__((always_inline))
-void fastFillLine(tpixel * p, const tpixel * pe, const uint16_t col, uint16_t * spl);
-inline __attribute__((always_inline))
-void fastFillLineNoSprites(tpixel * p, const tpixel * pe, const uint16_t col);
+void IRAM_ATTR fastFillLine(tpixel * p, const tpixel * pe, const uint16_t col, uint16_t * spl);
+void IRAM_ATTR fastFillLineNoSprites(tpixel * p, const tpixel * pe, const uint16_t col);
+
+static inline __attribute__((always_inline)) bool vic_begin_line(const uint16_t vc) {
+  const bool isBadline = (!cpu.vic.idle && cpu.vic.badline);
+  if (isBadline) {
+    if (__builtin_expect(vc <= 984, 1)) {
+      memcpy(cpu.vic.lineMemChr, &cpu.RAM[cpu.vic.videomatrix + vc], 40);
+      memcpy(cpu.vic.lineMemCol, &cpu.vic.COLORRAM[vc], 40);
+    } else {
+      for (int i = 0; i < 40; ++i) {
+        const uint16_t idx = (vc + i) & 0x3FFu;
+        cpu.vic.lineMemChr[i] = cpu.RAM[cpu.vic.videomatrix + idx];
+        cpu.vic.lineMemCol[i] = cpu.vic.COLORRAM[idx];
+      }
+    }
+    cia_clockt(40);
+  }
+  return isBadline;
+}
+
+static inline __attribute__((always_inline)) void vic_end_line(const bool isBadline, const uint8_t x) {
+  if (!isBadline && x < 40) {
+    cpu_clock(40 - x);
+  }
+}
+
+static inline __attribute__((always_inline)) bool vic_spl_span_empty(
+    const uint16_t * spl, const uint16_t * splMin, const uint16_t * splMax) {
+  return (spl + 8 <= splMin) || (spl >= splMax) ||
+         ((spl[0] | spl[1] | spl[2] | spl[3] | spl[4] | spl[5] | spl[6] | spl[7]) == 0);
+}
+
+static inline __attribute__((always_inline)) void emit_8px_1bpp(
+    tpixel * &p, const uint8_t chr, const uint8_t fg, const uint8_t bg) {
+  *p++ = (chr & 0x80u) ? fg : bg;
+  *p++ = (chr & 0x40u) ? fg : bg;
+  *p++ = (chr & 0x20u) ? fg : bg;
+  *p++ = (chr & 0x10u) ? fg : bg;
+  *p++ = (chr & 0x08u) ? fg : bg;
+  *p++ = (chr & 0x04u) ? fg : bg;
+  *p++ = (chr & 0x02u) ? fg : bg;
+  *p++ = (chr & 0x01u) ? fg : bg;
+}
+
+static inline __attribute__((always_inline)) void emit_8px_1bpp_partial(
+    tpixel * &p, const tpixel * pe, const uint8_t chr, const uint8_t fg, const uint8_t bg) {
+  *p++ = (chr & 0x80u) ? fg : bg; if (p >= pe) return;
+  *p++ = (chr & 0x40u) ? fg : bg; if (p >= pe) return;
+  *p++ = (chr & 0x20u) ? fg : bg; if (p >= pe) return;
+  *p++ = (chr & 0x10u) ? fg : bg; if (p >= pe) return;
+  *p++ = (chr & 0x08u) ? fg : bg; if (p >= pe) return;
+  *p++ = (chr & 0x04u) ? fg : bg; if (p >= pe) return;
+  *p++ = (chr & 0x02u) ? fg : bg; if (p >= pe) return;
+  *p++ = (chr & 0x01u) ? fg : bg;
+}
+
+static inline __attribute__((always_inline)) void emit_8px_mc(
+    tpixel * &p, const uint8_t chr, const uint8_t mc[4]) {
+  uint8_t px;
+  px = mc[(chr >> 6) & 0x03u]; *p++ = px; *p++ = px;
+  px = mc[(chr >> 4) & 0x03u]; *p++ = px; *p++ = px;
+  px = mc[(chr >> 2) & 0x03u]; *p++ = px; *p++ = px;
+  px = mc[ chr       & 0x03u]; *p++ = px; *p++ = px;
+}
+
+static inline __attribute__((always_inline)) void emit_8px_mc_partial(
+    tpixel * &p, const tpixel * pe, const uint8_t chr, const uint8_t mc[4]) {
+  uint8_t px;
+  px = mc[(chr >> 6) & 0x03u]; *p++ = px; if (p >= pe) return; *p++ = px; if (p >= pe) return;
+  px = mc[(chr >> 4) & 0x03u]; *p++ = px; if (p >= pe) return; *p++ = px; if (p >= pe) return;
+  px = mc[(chr >> 2) & 0x03u]; *p++ = px; if (p >= pe) return; *p++ = px; if (p >= pe) return;
+  px = mc[ chr       & 0x03u]; *p++ = px; if (p >= pe) return; *p++ = px;
+}
 
 
 /*****************************************************************************************************/
@@ -106,7 +177,7 @@ void fastFillLineNoSprites(tpixel * p, const tpixel * pe, const uint16_t col);
 #define SPRITEORFIXEDCOLOR() \
   sprite = *spl++; \
   if (sprite) { \
-    *p++ = cpu.vic.palette[sprite & 0x0f]; \
+    *p++ = (tpixel)(sprite & 0x0f); \
   } else { \
     *p++ = col; \
   }
@@ -130,768 +201,511 @@ void fastFillLineNoSprites(tpixel * p, const tpixel * pe, const uint16_t col);
 #endif
 
 /*****************************************************************************************************/
-void mode0 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
+void IRAM_ATTR mode0 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
   // Standard-Textmodus(ECM/BMM/MCM=0/0/0)
-  /*
-    Standard-Textmodus (ECM / BMM / MCM = 0/0/0)
-    In diesem Modus (wie in allen Textmodi) liest der VIC aus der videomatrix 8-Bit-Zeichenzeiger,
-    die die Adresse der Punktmatrix des Zeichens im Zeichengenerator angibt. Damit ist ein Zeichensatz
-    von 256 Zeichen verfügbar, die jeweils aus 8×8 Pixeln bestehen, die in 8 aufeinanderfolgenden Bytes
-    im Zeichengenerator abgelegt sind. Mit den Bits VM10-13 und CB11-13 aus Register $d018 lassen sich
-    videomatrix und Zeichengenerator im Speicher verschieben. Im Standard-Textmodus entspricht jedes Bit
-    im Zeichengenerator direkt einem Pixel auf dem Bildschirm. Die Vordergrundfarbe ist für jedes Zeichen
-    im Farbnibble aus der videomatrix angegeben, die Hintergrundfarbe wird global durch Register $d021 festgelegt.
-
-    +----+----+----+----+----+----+----+----+
-    |  7 |  6 |  5 |  4 |  3 |  2 |  1 |  0 |
-    +----+----+----+----+----+----+----+----+
-    |         8 Pixel (1 Bit/Pixel)         |
-    |                                       |
-    | "0": Hintergrundfarbe 0 ($d021)       |
-    | "1": Farbe aus Bits 8-11 der c-Daten  |
-    +---------------------------------------+
-
-  */
-
   uint8_t chr, pixel;
-  uint16_t fgcol;
-  uint16_t bgcol;
-  uint16_t  x = 0;
+  uint8_t fgcol;
+  const uint8_t bgcol = (uint8_t)cpu.vic.B0C;
+  uint8_t x = 0;
 
   CHARSETPTR();
+  const bool isBadline = vic_begin_line(vc);
 
   if (cpu.vic.lineHasSprites) {
+    const uint16_t * const splMin = &cpu.vic.spriteLine[cpu.vic.spriteMinX];
+    const uint16_t * const splMax = &cpu.vic.spriteLine[cpu.vic.spriteMaxX];
 
     do {
-
-      BADLINE(x);
+      if (!isBadline) cpu_clock_1();
 
       chr = cpu.vic.charsetPtr[cpu.vic.lineMemChr[x] * 8];
-      fgcol = cpu.vic.lineMemCol[x];
-	  x++;
-      unsigned m = min(8, pe - p);
-      for (unsigned i = 0; i < m; i++) {
-        int sprite = *spl++;
+      fgcol = cpu.vic.lineMemCol[x] & 0x0f;
+      x++;
 
-        if (sprite) {     // Sprite: Ja
-		  int spritenum = SPRITENUM(sprite);
-          int spritepixel = sprite & 0x0f;
+      if ((pe - p) >= 8 && vic_spl_span_empty(spl, splMin, splMax)) {
+        emit_8px_1bpp(p, chr, fgcol, bgcol);
+        spl += 8;
+      } else {
+        unsigned m = min(8, pe - p);
+        for (unsigned i = 0; i < m; i++) {
+          int sprite = *spl++;
 
-          if (sprite & 0x4000) {   // Sprite: Hinter Text  MDP = 1
-            if (chr & 0x80) {
-              cpu.vic.fgcollision |= spritenum;
-              pixel = fgcol;
-            } else {
+          if (sprite) {     // Sprite: Ja
+            int spritenum = SPRITENUM(sprite);
+            int spritepixel = sprite & 0x0f;
+
+            if (sprite & 0x4000) {   // Sprite: Hinter Text  MDP = 1
+              if (chr & 0x80) {
+                cpu.vic.fgcollision |= spritenum;
+                pixel = fgcol;
+              } else {
+                pixel = spritepixel;
+              }
+            } else {            // Sprite: Vor Text //MDP = 0
+              if (chr & 0x80) cpu.vic.fgcollision |= spritenum;
               pixel = spritepixel;
             }
-          } else {            // Sprite: Vor Text //MDP = 0
-            if (chr & 0x80) cpu.vic.fgcollision |= spritenum;
-            pixel = spritepixel;
+          } else {            // Kein Sprite
+            pixel = (chr & 0x80) ? fgcol : bgcol;
           }
-        } else {            // Kein Sprite
-          pixel = (chr & 0x80) ? fgcol : cpu.vic.B0C;
+
+          *p++ = pixel;
+          chr = chr << 1;
         }
-
-        *p++ = cpu.vic.palette[pixel];
-        chr = chr << 1;
-
       }
     } while (p < pe);
     PRINTOVERFLOWS
   } else { //Keine Sprites
+    const uint8_t * const cset = cpu.vic.charsetPtr;
+    const uint8_t * const lmChr = cpu.vic.lineMemChr;
+    const uint8_t * const lmCol = cpu.vic.lineMemCol;
 
     while (p < pe - 8) {
-
-      BADLINE(x)
-
-      chr = cpu.vic.charsetPtr[cpu.vic.lineMemChr[x] * 8];
-      fgcol = cpu.vic.palette[cpu.vic.lineMemCol[x]];
-	  bgcol = cpu.vic.colors[1];
+      if (!isBadline) cpu_clock_1();
+      chr = cset[lmChr[x] * 8];
+      fgcol = lmCol[x] & 0x0f;
       x++;
-
-      *p++ = (chr & 0x80) ? fgcol : bgcol;
-      *p++ = (chr & 0x40) ? fgcol : bgcol;
-      *p++ = (chr & 0x20) ? fgcol : bgcol;
-      *p++ = (chr & 0x10) ? fgcol : bgcol;
-      *p++ = (chr & 0x08) ? fgcol : bgcol;
-      *p++ = (chr & 0x04) ? fgcol : bgcol;
-      *p++ = (chr & 0x02) ? fgcol : bgcol;
-      *p++ = (chr & 0x01) ? fgcol : bgcol;
-
-    };
+      emit_8px_1bpp(p, chr, fgcol, bgcol);
+    }
 
     while (p < pe) {
-
-      BADLINE(x)
-
-      chr = cpu.vic.charsetPtr[cpu.vic.lineMemChr[x] * 8];
-      fgcol = cpu.vic.palette[cpu.vic.lineMemCol[x]];
-	  bgcol = cpu.vic.colors[1];
+      if (!isBadline) cpu_clock_1();
+      chr = cset[lmChr[x] * 8];
+      fgcol = lmCol[x] & 0x0f;
       x++;
-
-      *p++ = (chr & 0x80) ? fgcol : bgcol; if (p >= pe) break;
-      *p++ = (chr & 0x40) ? fgcol : bgcol; if (p >= pe) break;
-      *p++ = (chr & 0x20) ? fgcol : bgcol; if (p >= pe) break;
-      *p++ = (chr & 0x10) ? fgcol : bgcol; if (p >= pe) break;
-      *p++ = (chr & 0x08) ? fgcol : bgcol; if (p >= pe) break;
-      *p++ = (chr & 0x04) ? fgcol : bgcol; if (p >= pe) break;
-      *p++ = (chr & 0x02) ? fgcol : bgcol; if (p >= pe) break;
-      *p++ = (chr & 0x01) ? fgcol : bgcol;
-    };
+      emit_8px_1bpp_partial(p, pe, chr, fgcol, bgcol);
+    }
     PRINTOVERFLOW
   }
-  while (x<40) {BADLINE(x); x++;}
+  vic_end_line(isBadline, x);
 };
 
 /*****************************************************************************************************/
-void mode1 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
-  /*
-    Multicolor-Textmodus (ECM/BMM/MCM=0/0/1)
-    Dieser Modus ermöglicht es, auf Kosten der horizontalen Auflösung vierfarbige Zeichen darzustellen.
-    Ist Bit 11 der c-Daten Null, wird das Zeichen wie im Standard-Textmodus dargestellt, wobei aber nur die
-    Farben 0-7 für den Vordergrund zur Verfügung stehen. Ist Bit 11 gesetzt, bilden jeweils zwei horizontal
-    benachbarte Bits der Punktmatrix ein Pixel. Dadurch ist die Auflösung des Zeichens auf 4×8 reduziert
-    (die Pixel sind doppelt so breit, die Gesamtbreite der Zeichen ändert sich also nicht).
-    Interessant ist, daß nicht nur die Bitkombination „00”, sondern auch „01” für die Spritepriorität
-    und -kollisionserkennung zum "Hintergrund" gezählt wird.
-
-    +----+----+----+----+----+----+----+----+
-    |  7 |  6 |  5 |  4 |  3 |  2 |  1 |  0 |
-    +----+----+----+----+----+----+----+----+
-    |         8 Pixel (1 Bit/Pixel)         |
-    |                                       | MC-Flag = 0
-    | "0": Hintergrundfarbe 0 ($d021)       |
-    | "1": Farbe aus Bits 8-10 der c-Daten  |
-    +---------------------------------------+
-    |         4 Pixel (2 Bit/Pixel)         |
-    |                                       |
-    | "00": Hintergrundfarbe 0 ($d021)      | MC-Flag = 1
-    | "01": Hintergrundfarbe 1 ($d022)      |
-    | "10": Hintergrundfarbe 2 ($d023)      |
-    | "11": Farbe aus Bits 8-10 der c-Daten |
-    +---------------------------------------+
-
-  */
-
-  // POKE 53270,PEEK(53270) OR 16
-  // poke 53270,peek(53270) or 16
-
-  uint16_t bgcol, fgcol, pixel;
-  uint16_t colors[4];
+void IRAM_ATTR mode1 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
+  // Multicolor-Textmodus (ECM/BMM/MCM=0/0/1)
+  uint8_t fgcol, pixel;
+  uint8_t colors[4];
   uint8_t chr;
   uint8_t x = 0;
 
   CHARSETPTR();
+  const bool isBadline = vic_begin_line(vc);
+  colors[0] = (uint8_t)cpu.vic.B0C;
 
   if (cpu.vic.lineHasSprites) {
-
-    colors[0] = cpu.vic.B0C;
+    const uint16_t * const splMin = &cpu.vic.spriteLine[cpu.vic.spriteMinX];
+    const uint16_t * const splMax = &cpu.vic.spriteLine[cpu.vic.spriteMaxX];
 
     do {
-
-	  if (cpu.vic.idle) {
-		cpu_clock(1);
-		fgcol = colors[1] = colors[2] = colors[3] = 0;
-		chr = cpu.RAM[cpu.vic.bank + 0x3fff];
-	  } else {
-        BADLINE(x);
-        fgcol = cpu.vic.lineMemCol[x];
-	    colors[1] = cpu.vic.R[0x22];
-        colors[2] = cpu.vic.R[0x23];
+      if (cpu.vic.idle) {
+        cpu_clock_1();
+        fgcol = colors[1] = colors[2] = colors[3] = 0;
+        chr = cpu.RAM[cpu.vic.bank + 0x3fff];
+      } else {
+        if (!isBadline) cpu_clock_1();
+        fgcol = cpu.vic.lineMemCol[x] & 0x0f;
+        colors[1] = cpu.vic.R[0x22] & 0x0f;
+        colors[2] = cpu.vic.R[0x23] & 0x0f;
         colors[3] = fgcol & 0x07;
-		chr = cpu.vic.charsetPtr[cpu.vic.lineMemChr[x] * 8];
-	  }
+        chr = cpu.vic.charsetPtr[cpu.vic.lineMemChr[x] * 8];
+      }
 
       x++;
 
       if ((fgcol & 0x08) == 0) { //Zeichen ist HIRES
+        if ((pe - p) >= 8 && vic_spl_span_empty(spl, splMin, splMax)) {
+          emit_8px_1bpp(p, chr, colors[3], colors[0]);
+          spl += 8;
+        } else {
+          unsigned m = min(8, pe - p);
+          for (unsigned i = 0; i < m; i++) {
+            int sprite = *spl++;
 
-        unsigned m = min(8, pe - p);
-        for (unsigned i = 0; i < m; i++) {
-
-          int sprite = *spl++;
-
-          if (sprite) {     // Sprite: Ja
-
-            /*
-              Sprite-Prioritäten (Anzeige)
-              MDP = 1: Grafikhintergrund, Sprite, Vordergrund
-              MDP = 0: Grafikhintergrund, Vordergrund, Sprite
-
-              Kollision:
-              Eine Kollision zwischen Sprites und anderen Grafikdaten wird erkannt,
-              sobald beim Bildaufbau ein nicht transparentes Spritepixel und ein Vordergrundpixel ausgegeben wird.
-
-            */
-            int spritenum = SPRITENUM(sprite);
-            pixel = sprite & 0x0f; //Hintergrundgrafik
-            if (sprite & 0x4000) {   // MDP = 1
-              if (chr & 0x80) { //Vordergrundpixel ist gesetzt
-                cpu.vic.fgcollision |= spritenum;
-                pixel = colors[3];
+            if (sprite) {     // Sprite: Ja
+              int spritenum = SPRITENUM(sprite);
+              pixel = sprite & 0x0f; //Hintergrundgrafik
+              if (sprite & 0x4000) {   // MDP = 1
+                if (chr & 0x80) { //Vordergrundpixel ist gesetzt
+                  cpu.vic.fgcollision |= spritenum;
+                  pixel = colors[3];
+                }
+              } else {            // MDP = 0
+                if (chr & 0x80) cpu.vic.fgcollision |= spritenum; //Vordergrundpixel ist gesetzt
               }
-            } else {            // MDP = 0
-              if (chr & 0x80) cpu.vic.fgcollision |= spritenum; //Vordergrundpixel ist gesetzt
+            } else {            // Kein Sprite
+              pixel = (chr & 0x80) ? colors[3] : colors[0];
             }
 
-          } else {            // Kein Sprite
-            pixel = (chr >> 7) ? colors[3] : colors[0];
+            *p++ = pixel;
+            chr = chr << 1;
           }
-
-          *p++ = cpu.vic.palette[pixel];
-
-          chr = chr << 1;
         }
+      } else { //Zeichen ist MULTICOLOR
+        if ((pe - p) >= 8 && vic_spl_span_empty(spl, splMin, splMax)) {
+          emit_8px_mc(p, chr, colors);
+          spl += 8;
+        } else {
+          for (unsigned i = 0; i < 4; i++) {
+            if (p >= pe) break;
+            int c = (chr >> 6) & 0x03;
+            chr = chr << 2;
 
-      } else {//Zeichen ist MULTICOLOR
-
-        for (unsigned i = 0; i < 4; i++) {
-          if (p >= pe) break;
-          int c = (chr >> 6) & 0x03;
-          chr = chr << 2;
-
-          int sprite = *spl++;
-
-          if (sprite) {    // Sprite: Ja
-            int spritenum = SPRITENUM(sprite);
-			pixel = sprite & 0x0f; //Hintergrundgrafik
-            if (sprite & 0x4000) {  // MDP = 1
-
-              if (chr & 0x80) {  //Vordergrundpixel ist gesetzt
-                cpu.vic.fgcollision |= spritenum;
-                pixel = colors[c];
+            int sprite = *spl++;
+            if (sprite) {    // Sprite: Ja
+              int spritenum = SPRITENUM(sprite);
+              pixel = sprite & 0x0f; //Hintergrundgrafik
+              if (sprite & 0x4000) {  // MDP = 1
+                if (chr & 0x80) {  //Vordergrundpixel ist gesetzt
+                  cpu.vic.fgcollision |= spritenum;
+                  pixel = colors[c];
+                }
+              } else {          // MDP = 0
+                if (chr & 0x80) cpu.vic.fgcollision |= spritenum; //Vordergrundpixel ist gesetzt
               }
-
-            } else {          // MDP = 0
-              if (chr & 0x80) cpu.vic.fgcollision |= spritenum; //Vordergrundpixel ist gesetzt
+            } else { // Kein Sprite
+              pixel = colors[c];
             }
+            *p++ = pixel;
+            if (p >= pe) break;
 
-          } else { // Kein Sprite
-            pixel = colors[c];
-
-          }
-          *p++ = cpu.vic.palette[pixel];
-          if (p >= pe) break;
-
-          sprite = *spl++;
-
-          //Das gleiche nochmal für das nächste Pixel
-          if (sprite) {    // Sprite: Ja
-            int spritenum = SPRITENUM(sprite);
-			pixel =  sprite & 0x0f; //Hintergrundgrafik
-            if (sprite & 0x4000) {  // MDP = 1
-
-              if (chr & 0x80) { //Vordergrundpixel ist gesetzt
-                cpu.vic.fgcollision |= spritenum;
-                pixel = colors[c];
+            sprite = *spl++;
+            if (sprite) {    // Sprite: Ja
+              int spritenum = SPRITENUM(sprite);
+              pixel = sprite & 0x0f; //Hintergrundgrafik
+              if (sprite & 0x4000) {  // MDP = 1
+                if (chr & 0x80) { //Vordergrundpixel ist gesetzt
+                  cpu.vic.fgcollision |= spritenum;
+                  pixel = colors[c];
+                }
+              } else {          // MDP = 0
+                if (chr & 0x80) cpu.vic.fgcollision |= spritenum; //Vordergrundpixel ist gesetzt
               }
-            } else {          // MDP = 0
-              if (chr & 0x80) cpu.vic.fgcollision |= spritenum; //Vordergrundpixel ist gesetzt
+            } else { // Kein Sprite
+              pixel = colors[c];
             }
-          } else { // Kein Sprite
-            pixel = colors[c];
+            *p++ = pixel;
           }
-          *p++ = cpu.vic.palette[pixel];
-
         }
-
       }
-
     } while (p < pe);
     PRINTOVERFLOWS
   } else { //Keine Sprites
-
     while (p < pe - 8) {
-
-	  int c;
-
-	  bgcol = cpu.vic.colors[1];
-	  colors[0] = bgcol;
-
-	  if (cpu.vic.idle) {
-		cpu_clock(1);
-		c = colors[1] = colors[2] = colors[3] = 0;
-		chr = cpu.RAM[cpu.vic.bank + 0x3fff];
-	  } else {
-        BADLINE(x);
-
-	    colors[1] = cpu.vic.colors[2];
-  	    colors[2] = cpu.vic.colors[3];
-
+      int c;
+      if (cpu.vic.idle) {
+        cpu_clock_1();
+        c = colors[1] = colors[2] = colors[3] = 0;
+        chr = cpu.RAM[cpu.vic.bank + 0x3fff];
+      } else {
+        if (!isBadline) cpu_clock_1();
+        colors[1] = cpu.vic.R[0x22] & 0x0f;
+        colors[2] = cpu.vic.R[0x23] & 0x0f;
         chr = cpu.vic.charsetPtr[cpu.vic.lineMemChr[x] * 8];
-        c = cpu.vic.lineMemCol[x];
-	  }
-
+        c = cpu.vic.lineMemCol[x] & 0x0f;
+      }
       x++;
 
       if ((c & 0x08) == 0) { //Zeichen ist HIRES
-        fgcol = cpu.vic.palette[c & 0x07];
-        *p++ = (chr & 0x80) ? fgcol : bgcol;
-        *p++ = (chr & 0x40) ? fgcol : bgcol;
-        *p++ = (chr & 0x20) ? fgcol : bgcol;
-        *p++ = (chr & 0x10) ? fgcol : bgcol;
-        *p++ = (chr & 0x08) ? fgcol : bgcol;
-        *p++ = (chr & 0x04) ? fgcol : bgcol;
-        *p++ = (chr & 0x02) ? fgcol : bgcol;
-        *p++ = (chr & 0x01) ? fgcol : bgcol;
-      } else {//Zeichen ist MULTICOLOR
-
-        colors[3] = cpu.vic.palette[c & 0x07];
-        pixel = colors[(chr >> 6) & 0x03]; *p++ = pixel; *p++ = pixel;
-        pixel = colors[(chr >> 4) & 0x03]; *p++ = pixel; *p++ = pixel;
-        pixel = colors[(chr >> 2) & 0x03]; *p++ = pixel; *p++ = pixel;
-        pixel = colors[(chr     ) & 0x03]; *p++ = pixel; *p++ = pixel;
+        emit_8px_1bpp(p, chr, c & 0x07, colors[0]);
+      } else { //Zeichen ist MULTICOLOR
+        colors[3] = c & 0x07;
+        emit_8px_mc(p, chr, colors);
       }
-
-    };
+    }
 
     while (p < pe) {
-
-	  int c;
-
-	  bgcol = cpu.vic.colors[1];
-	  colors[0] = bgcol;
-
-	  if (cpu.vic.idle) {
-		cpu_clock(1);
-		c = colors[1] = colors[2] = colors[3] = 0;
-		chr = cpu.RAM[cpu.vic.bank + 0x3fff];
-	  } else {
-        BADLINE(x);
-
-	    colors[1] = cpu.vic.colors[2];
-  	    colors[2] = cpu.vic.colors[3];
-
+      int c;
+      if (cpu.vic.idle) {
+        cpu_clock_1();
+        c = colors[1] = colors[2] = colors[3] = 0;
+        chr = cpu.RAM[cpu.vic.bank + 0x3fff];
+      } else {
+        if (!isBadline) cpu_clock_1();
+        colors[1] = cpu.vic.R[0x22] & 0x0f;
+        colors[2] = cpu.vic.R[0x23] & 0x0f;
         chr = cpu.vic.charsetPtr[cpu.vic.lineMemChr[x] * 8];
-        c = cpu.vic.lineMemCol[x];
-	  }
-
+        c = cpu.vic.lineMemCol[x] & 0x0f;
+      }
       x++;
 
       if ((c & 0x08) == 0) { //Zeichen ist HIRES
-        fgcol = cpu.vic.palette[c & 0x07];
-        *p++ = (chr & 0x80) ? fgcol : bgcol; if (p >= pe) break;
-        *p++ = (chr & 0x40) ? fgcol : bgcol; if (p >= pe) break;
-        *p++ = (chr & 0x20) ? fgcol : bgcol; if (p >= pe) break;
-        *p++ = (chr & 0x10) ? fgcol : bgcol; if (p >= pe) break;
-        *p++ = (chr & 0x08) ? fgcol : bgcol; if (p >= pe) break;
-        *p++ = (chr & 0x04) ? fgcol : bgcol; if (p >= pe) break;
-        *p++ = (chr & 0x02) ? fgcol : bgcol; if (p >= pe) break;
-        *p++ = (chr & 0x01) ? fgcol : bgcol;
-      } else {//Zeichen ist MULTICOLOR
-
-        colors[3] = cpu.vic.palette[c & 0x07];
-        pixel = colors[(chr >> 6) & 0x03]; *p++ = pixel; if (p >= pe) break; *p++ = pixel; if (p >= pe) break;
-        pixel = colors[(chr >> 4) & 0x03]; *p++ = pixel; if (p >= pe) break; *p++ = pixel; if (p >= pe) break;
-        pixel = colors[(chr >> 2) & 0x03]; *p++ = pixel; if (p >= pe) break; *p++ = pixel; if (p >= pe) break;
-        pixel = colors[(chr     ) & 0x03]; *p++ = pixel; if (p >= pe) break; *p++ = pixel;
+        emit_8px_1bpp_partial(p, pe, chr, c & 0x07, colors[0]);
+      } else { //Zeichen ist MULTICOLOR
+        colors[3] = c & 0x07;
+        emit_8px_mc_partial(p, pe, chr, colors);
       }
-
-    };
+    }
     PRINTOVERFLOW
   }
-  while (x<40) {BADLINE(x); x++;}
+  vic_end_line(isBadline, x);
 }
 
 /*****************************************************************************************************/
-void mode2 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
-  /*
-     Standard-Bitmap-Modus (ECM / BMM / MCM = 0/1/0) ("HIRES")
-     In diesem Modus (wie in allen Bitmap-Modi) liest der VIC die Grafikdaten aus einer 320×200-Bitmap,
-     in der jedes Bit direkt einem Punkt auf dem Bildschirm entspricht. Die Daten aus der videomatrix
-     werden für die Farbinformation benutzt. Da die videomatrix weiterhin nur eine 40×25-Matrix ist,
-     können die Farben nur für Blöcke von 8×8 Pixeln individuell bestimmt werden (also eine Art YC-8:1-Format).
-     Da die Entwickler des VIC-II den Bitmap-Modus mit sowenig zusätzlichem Schaltungsaufwand wie möglich realisieren wollten
-     (der VIC-I hatte noch keinen Bitmap-Modus), ist die Bitmap etwas ungewöhnlich im Speicher abgelegt:
-     Im Gegensatz zu modernen Videochips, die die Bitmap linear aus dem Speicher lesen, bilden beim VIC jeweils 8 aufeinanderfolgende Bytes einen 8×8-Pixelblock
-     auf dem Bildschirm. Mit den Bits VM10-13 und CB13 aus Register $d018 lassen sich videomatrix und Bitmap im Speicher verschieben.
-     Im Standard-Bitmap-Modus entspricht jedes Bit in der Bitmap direkt einem Pixel auf dem Bildschirm.
-     Für jeden 8×8-Block können Vorder- und Hintergrundfarbe beliebig eingestellt werden.
-
-     +----+----+----+----+----+----+----+----+
-     |  7 |  6 |  5 |  4 |  3 |  2 |  1 |  0 |
-     +----+----+----+----+----+----+----+----+
-     |         8 Pixel (1 Bit/Pixel)         |
-     |                                       |
-     | "0": Farbe aus Bits 0-3 der c-Daten   |
-     | "1": Farbe aus Bits 4-7 der c-Daten   |
-     +---------------------------------------+
-
-
-     http://www.devili.iki.fi/Computers/Commodore/C64/Programmers_Reference/Chapter_3/page_127.html
-  */
-
-  uint8_t chr;
-  uint16_t fgcol, pixel;
-  uint16_t bgcol;
+void IRAM_ATTR mode2 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
+  // Standard-Bitmap-Modus (ECM / BMM / MCM = 0/1/0) ("HIRES")
+  uint8_t chr, pixel;
+  uint8_t fgcol, bgcol;
   uint8_t x = 0;
   uint8_t * bP = cpu.vic.bitmapPtr + vc * 8 + cpu.vic.rc;
+  const bool isBadline = vic_begin_line(vc);
 
   if (cpu.vic.lineHasSprites) {
-    do {
+    const uint16_t * const splMin = &cpu.vic.spriteLine[cpu.vic.spriteMinX];
+    const uint16_t * const splMax = &cpu.vic.spriteLine[cpu.vic.spriteMaxX];
 
-      BADLINE(x);
+    do {
+      if (!isBadline) cpu_clock_1();
 
       uint8_t t = cpu.vic.lineMemChr[x];
       fgcol = t >> 4;
       bgcol = t & 0x0f;
       chr = bP[x * 8];
-
       x++;
 
-      unsigned m = min(8, pe - p);
-      for (unsigned i = 0; i < m; i++) {
+      if ((pe - p) >= 8 && vic_spl_span_empty(spl, splMin, splMax)) {
+        emit_8px_1bpp(p, chr, fgcol, bgcol);
+        spl += 8;
+      } else {
+        unsigned m = min(8, pe - p);
+        for (unsigned i = 0; i < m; i++) {
+          int sprite = *spl++;
 
-        int sprite = *spl++;
-
-        chr = chr << 1;
-        if (sprite) {     // Sprite: Ja
-          /*
-             Sprite-Prioritäten (Anzeige)
-             MDP = 1: Grafikhintergrund, Sprite, Vordergrund
-             MDP = 0: Grafikhintergung, Vordergrund, Sprite
-
-             Kollision:
-             Eine Kollision zwischen Sprites und anderen Grafikdaten wird erkannt,
-             sobald beim Bildaufbau ein nicht transparentes Spritepixel und ein Vordergrundpixel ausgegeben wird.
-
-          */
-          int spritenum = SPRITENUM(sprite);
-          pixel = sprite & 0x0f; //Hintergrundgrafik
-          if (sprite & 0x4000) {   // MDP = 1
-            if (chr & 0x80) { //Vordergrundpixel ist gesetzt
-              cpu.vic.fgcollision |= spritenum;
-              pixel = fgcol;
+          chr = chr << 1;
+          if (sprite) {     // Sprite: Ja
+            int spritenum = SPRITENUM(sprite);
+            pixel = sprite & 0x0f; //Hintergrundgrafik
+            if (sprite & 0x4000) {   // MDP = 1
+              if (chr & 0x80) { //Vordergrundpixel ist gesetzt
+                cpu.vic.fgcollision |= spritenum;
+                pixel = fgcol;
+              }
+            } else {            // MDP = 0
+              if (chr & 0x80) cpu.vic.fgcollision |= spritenum; //Vordergrundpixel ist gesetzt
             }
-          } else {            // MDP = 0
-            if (chr & 0x80) cpu.vic.fgcollision |= spritenum; //Vordergrundpixel ist gesetzt
+          } else {            // Kein Sprite
+            pixel = (chr & 0x80) ? fgcol : (uint8_t)cpu.vic.B0C;
           }
 
-        } else {            // Kein Sprite
-          pixel = (chr & 0x80) ? fgcol :cpu.vic.B0C;
+          *p++ = pixel;
         }
-
-        *p++ = cpu.vic.palette[pixel];
-
       }
     } while (p < pe);
     PRINTOVERFLOWS
   } else { //Keine Sprites
-
     while (p < pe - 8) {
-      //color-ram not used!
-      BADLINE(x);
-
+      if (!isBadline) cpu_clock_1();
       uint8_t t = cpu.vic.lineMemChr[x];
-      fgcol = cpu.vic.palette[t >> 4];
-      bgcol = cpu.vic.palette[t & 0x0f];
+      fgcol = t >> 4;
+      bgcol = t & 0x0f;
       chr = bP[x * 8];
       x++;
-
-      *p++ = (chr & 0x80) ? fgcol : bgcol;
-      *p++ = (chr & 0x40) ? fgcol : bgcol;
-      *p++ = (chr & 0x20) ? fgcol : bgcol;
-      *p++ = (chr & 0x10) ? fgcol : bgcol;
-      *p++ = (chr & 0x08) ? fgcol : bgcol;
-      *p++ = (chr & 0x04) ? fgcol : bgcol;
-      *p++ = (chr & 0x02) ? fgcol : bgcol;
-      *p++ = (chr & 0x01) ? fgcol : bgcol;
-    };
+      emit_8px_1bpp(p, chr, fgcol, bgcol);
+    }
     while (p < pe) {
-      //color-ram not used!
-      BADLINE(x);
-
+      if (!isBadline) cpu_clock_1();
       uint8_t t = cpu.vic.lineMemChr[x];
-      fgcol = cpu.vic.palette[t >> 4];
-      bgcol = cpu.vic.palette[t & 0x0f];
+      fgcol = t >> 4;
+      bgcol = t & 0x0f;
       chr = bP[x * 8];
-
       x++;
-
-      *p++ = (chr & 0x80) ? fgcol : bgcol; if (p >= pe) break;
-      *p++ = (chr & 0x40) ? fgcol : bgcol; if (p >= pe) break;
-      *p++ = (chr & 0x20) ? fgcol : bgcol; if (p >= pe) break;
-      *p++ = (chr & 0x10) ? fgcol : bgcol; if (p >= pe) break;
-      *p++ = (chr & 0x08) ? fgcol : bgcol; if (p >= pe) break;
-      *p++ = (chr & 0x04) ? fgcol : bgcol; if (p >= pe) break;
-      *p++ = (chr & 0x02) ? fgcol : bgcol; if (p >= pe) break;
-      *p++ = (chr & 0x01) ? fgcol : bgcol;
-
-    };
+      emit_8px_1bpp_partial(p, pe, chr, fgcol, bgcol);
+    }
     PRINTOVERFLOW
   }
-  while (x<40) {BADLINE(x); x++;}
+  vic_end_line(isBadline, x);
 }
 /*****************************************************************************************************/
-void mode3 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
-  /*
-    Multicolor-Bitmap-Modus (ECM/BMM/MCM=0/1/1)
-
-    Ähnlich wie beim Multicolor-Textmodus bilden auch in diesem Modus jeweils
-    zwei benachbarte Bits ein (doppelt so breites) Pixel. Die Auflösung
-    reduziert sich damit auf 160×200 Pixel.
-
-    Genau wie beim Multicolor-Textmodus wird die Bitkombination "01" für die
-    Spritepriorität und -kollisionserkennung zum "Hintergrund" gezählt.
-
-    +----+----+----+----+----+----+----+----+
-    |  7 |  6 |  5 |  4 |  3 |  2 |  1 |  0 |
-    +----+----+----+----+----+----+----+----+
-    |         4 Pixel (2 Bit/Pixel)         |
-    |                                       |
-    | "00": Hintergrundfarbe 0 ($d021)      |
-    | "01": Farbe aus Bits 4-7 der c-Daten  |
-    | "10": Farbe aus Bits 0-3 der c-Daten  |
-    | "11": Farbe aus Bits 8-11 der c-Daten |
-    +---------------------------------------+
-
-    POKE 53265,PEEK(53625)OR 32: POKE 53270,PEEK(53270)OR 16
-  */
+void IRAM_ATTR mode3 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
+  // Multicolor-Bitmap-Modus (ECM/BMM/MCM=0/1/1)
   uint8_t * bP = cpu.vic.bitmapPtr + vc * 8 + cpu.vic.rc;
-  uint16_t colors[4];
-  uint16_t pixel;
-  uint8_t chr, x;
-
-  x = 0;
+  uint8_t colors[4];
+  uint8_t pixel;
+  uint8_t chr, x = 0;
+  const bool isBadline = vic_begin_line(vc);
+  colors[0] = (uint8_t)cpu.vic.B0C;
 
   if (cpu.vic.lineHasSprites) {
-    colors[0] = cpu.vic.B0C;
-    do {
+    const uint16_t * const splMin = &cpu.vic.spriteLine[cpu.vic.spriteMinX];
+    const uint16_t * const splMax = &cpu.vic.spriteLine[cpu.vic.spriteMaxX];
 
-	  if (cpu.vic.idle) {
-	    cpu_clock(1);
-	    colors[1] = colors[2] = colors[3] = 0;
-	    chr = cpu.RAM[cpu.vic.bank + 0x3fff];
-	  } else {
-        BADLINE(x);
+    do {
+      if (cpu.vic.idle) {
+        cpu_clock_1();
+        colors[1] = colors[2] = colors[3] = 0;
+        chr = cpu.RAM[cpu.vic.bank + 0x3fff];
+      } else {
+        if (!isBadline) cpu_clock_1();
         uint8_t t = cpu.vic.lineMemChr[x];
         colors[1] = t >> 4;//10
         colors[2] = t & 0x0f; //01
-        colors[3] = cpu.vic.lineMemCol[x];
-  	    chr = bP[x * 8];
-  	  };
-
-      x++;
-
-      for (unsigned i = 0; i < 4; i++) {
-        if (p >= pe) break;
-        uint32_t c = (chr >> 6) & 0x03;
-        chr = chr << 2;
-
-        int sprite = *spl++;
-
-        if (sprite) {    // Sprite: Ja
-          int spritenum = SPRITENUM(sprite);
-          pixel = sprite & 0x0f; //Hintergrundgrafik
-          if (sprite & 0x4000) {  // MDP = 1
-            if (c & 0x02) {  //Vordergrundpixel ist gesetzt
-              cpu.vic.fgcollision |= spritenum;
-              pixel = colors[c];
-            }
-          } else {          // MDP = 0
-            if (c & 0x02) cpu.vic.fgcollision |= spritenum; //Vordergundpixel ist gesetzt
-          }
-        } else { // Kein Sprite
-          pixel = colors[c];
-        }
-
-        *p++ = cpu.vic.palette[pixel];
-        if (p >= pe) break;
-
-        sprite = *spl++;
-
-        if (sprite) {    // Sprite: Ja
-          int spritenum = SPRITENUM(sprite);
-          pixel = sprite & 0x0f; //Hintergrundgrafik
-          if (sprite & 0x4000) {  // MDP = 1
-
-            if (c & 0x02) {  //Vordergrundpixel ist gesetzt
-              cpu.vic.fgcollision |= spritenum;
-              pixel = colors[c];
-            }
-          } else {          // MDP = 0
-            if (c & 0x02) cpu.vic.fgcollision |= spritenum; //Vordergundpixel ist gesetzt
-          }
-        } else { // Kein Sprite
-          pixel = colors[c];
-        }
-
-        *p++ = cpu.vic.palette[pixel];
-
+        colors[3] = cpu.vic.lineMemCol[x] & 0x0f;
+        chr = bP[x * 8];
       }
 
+      x++;
+
+      if ((pe - p) >= 8 && vic_spl_span_empty(spl, splMin, splMax)) {
+        emit_8px_mc(p, chr, colors);
+        spl += 8;
+      } else {
+        for (unsigned i = 0; i < 4; i++) {
+          if (p >= pe) break;
+          uint32_t c = (chr >> 6) & 0x03;
+          chr = chr << 2;
+
+          int sprite = *spl++;
+          if (sprite) {    // Sprite: Ja
+            int spritenum = SPRITENUM(sprite);
+            pixel = sprite & 0x0f; //Hintergrundgrafik
+            if (sprite & 0x4000) {  // MDP = 1
+              if (c & 0x02) {  //Vordergrundpixel ist gesetzt
+                cpu.vic.fgcollision |= spritenum;
+                pixel = colors[c];
+              }
+            } else {          // MDP = 0
+              if (c & 0x02) cpu.vic.fgcollision |= spritenum; //Vordergundpixel ist gesetzt
+            }
+          } else { // Kein Sprite
+            pixel = colors[c];
+          }
+          *p++ = pixel;
+          if (p >= pe) break;
+
+          sprite = *spl++;
+          if (sprite) {    // Sprite: Ja
+            int spritenum = SPRITENUM(sprite);
+            pixel = sprite & 0x0f; //Hintergrundgrafik
+            if (sprite & 0x4000) {  // MDP = 1
+              if (c & 0x02) {  //Vordergrundpixel ist gesetzt
+                cpu.vic.fgcollision |= spritenum;
+                pixel = colors[c];
+              }
+            } else {          // MDP = 0
+              if (c & 0x02) cpu.vic.fgcollision |= spritenum; //Vordergundpixel ist gesetzt
+            }
+          } else { // Kein Sprite
+            pixel = colors[c];
+          }
+          *p++ = pixel;
+        }
+      }
     } while (p < pe);
     PRINTOVERFLOWS
-
   } else { //Keine Sprites
-
     while (p < pe - 8) {
-
-	  colors[0] = cpu.vic.colors[1];
-
-	  if (cpu.vic.idle) {
-	    cpu_clock(1);
-	    colors[1] = colors[2] = colors[3] = 0;
-	    chr = cpu.RAM[cpu.vic.bank + 0x3fff];
-	  } else {
-        BADLINE(x);
-
+      if (cpu.vic.idle) {
+        cpu_clock_1();
+        colors[1] = colors[2] = colors[3] = 0;
+        chr = cpu.RAM[cpu.vic.bank + 0x3fff];
+      } else {
+        if (!isBadline) cpu_clock_1();
         uint8_t t = cpu.vic.lineMemChr[x];
-        colors[1] = cpu.vic.palette[t >> 4];//10
-        colors[2] = cpu.vic.palette[t & 0x0f]; //01
-        colors[3] = cpu.vic.palette[cpu.vic.lineMemCol[x]];
+        colors[1] = t >> 4;//10
+        colors[2] = t & 0x0f; //01
+        colors[3] = cpu.vic.lineMemCol[x] & 0x0f;
         chr = bP[x * 8];
-	  }
-
+      }
       x++;
-      pixel = colors[(chr >> 6) & 0x03]; *p++ = pixel; *p++ = pixel;
-      pixel = colors[(chr >> 4) & 0x03]; *p++ = pixel; *p++ = pixel;
-      pixel = colors[(chr >> 2) & 0x03]; *p++ = pixel; *p++ = pixel;
-      pixel = colors[chr        & 0x03]; *p++ = pixel; *p++ = pixel;
-
-    };
+      emit_8px_mc(p, chr, colors);
+    }
     while (p < pe) {
-
-	  colors[0] = cpu.vic.colors[1];
-
-	  if (cpu.vic.idle) {
-	    cpu_clock(1);
-	    colors[1] = colors[2] = colors[3] = 0;
-	    chr = cpu.RAM[cpu.vic.bank + 0x3fff];
-	  } else {
-        BADLINE(x);
-
+      if (cpu.vic.idle) {
+        cpu_clock_1();
+        colors[1] = colors[2] = colors[3] = 0;
+        chr = cpu.RAM[cpu.vic.bank + 0x3fff];
+      } else {
+        if (!isBadline) cpu_clock_1();
         uint8_t t = cpu.vic.lineMemChr[x];
-        colors[1] = cpu.vic.palette[t >> 4];//10
-        colors[2] = cpu.vic.palette[t & 0x0f]; //01
-        colors[3] = cpu.vic.palette[cpu.vic.lineMemCol[x]];
+        colors[1] = t >> 4;//10
+        colors[2] = t & 0x0f; //01
+        colors[3] = cpu.vic.lineMemCol[x] & 0x0f;
         chr = bP[x * 8];
-	  }
-
+      }
       x++;
-      pixel = colors[(chr >> 6) & 0x03]; *p++ = pixel; if (p >= pe) break; *p++ = pixel; if (p >= pe) break;
-      pixel = colors[(chr >> 4) & 0x03]; *p++ = pixel; if (p >= pe) break; *p++ = pixel; if (p >= pe) break;
-      pixel = colors[(chr >> 2) & 0x03]; *p++ = pixel; if (p >= pe) break; *p++ = pixel; if (p >= pe) break;
-      pixel = colors[chr        & 0x03]; *p++ = pixel; if (p >= pe) break; *p++ = pixel;
-
-    };
+      emit_8px_mc_partial(p, pe, chr, colors);
+    }
     PRINTOVERFLOW
   }
-  while (x<40) {BADLINE(x); x++;}
+  vic_end_line(isBadline, x);
 }
 /*****************************************************************************************************/
-void mode4 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
+void IRAM_ATTR mode4 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
   //ECM-Textmodus (ECM/BMM/MCM=1/0/0)
-  /*
-    Dieser Textmodus entspricht dem Standard-Textmodus, erlaubt es aber, für
-    jedes einzelne Zeichen eine von vier Hintergrundfarben auszuwählen. Die
-    Auswahl geschieht über die oberen beiden Bits des Zeichenzeigers. Dadurch
-    reduziert sich der Zeichenvorrat allerdings von 256 auf 64 Zeichen.
-
-    +----+----+----+----+----+----+----+----+
-    |  7 |  6 |  5 |  4 |  3 |  2 |  1 |  0 |
-    +----+----+----+----+----+----+----+----+
-    |         8 Pixel (1 Bit/Pixel)         |
-    |                                       |
-    | "0": Je nach Bits 6/7 der c-Daten     |
-    |      00: Hintergrundfarbe 0 ($d021)   |
-    |      01: Hintergrundfarbe 1 ($d022)   |
-    |      10: Hintergrundfarbe 2 ($d023)   |
-    |      11: Hintergrundfarbe 3 ($d024)   |
-    | "1": Farbe aus Bits 8-11 der c-Daten  |
-    +---------------------------------------+
-  */
-  // https://www.c64-wiki.de/wiki/Hintergrundfarbe
-  // POKE 53265, PEEK(53265) OR 64:REM CURSOR BLINKT ROT abc
-
   uint8_t chr, pixel;
-  uint16_t fgcol;
-  uint16_t bgcol;
+  uint8_t fgcol, bgcol;
   uint8_t x = 0;
 
   CHARSETPTR();
-  if (cpu.vic.lineHasSprites) {
-    do {
+  const bool isBadline = vic_begin_line(vc);
 
-      BADLINE(x);
+  if (cpu.vic.lineHasSprites) {
+    const uint16_t * const splMin = &cpu.vic.spriteLine[cpu.vic.spriteMinX];
+    const uint16_t * const splMax = &cpu.vic.spriteLine[cpu.vic.spriteMaxX];
+
+    do {
+      if (!isBadline) cpu_clock_1();
 
       uint32_t td = cpu.vic.lineMemChr[x];
-      bgcol = cpu.vic.R[0x21 + ((td >> 6) & 0x03)];
+      bgcol = cpu.vic.R[0x21 + ((td >> 6) & 0x03)] & 0x0f;
       chr = cpu.vic.charsetPtr[(td & 0x3f) * 8];
-      fgcol = cpu.vic.lineMemCol[x];
-
+      fgcol = cpu.vic.lineMemCol[x] & 0x0f;
       x++;
 
-      unsigned m = min(8, pe - p);
-      for (unsigned i = 0; i < m; i++) {
+      if ((pe - p) >= 8 && vic_spl_span_empty(spl, splMin, splMax)) {
+        emit_8px_1bpp(p, chr, fgcol, bgcol);
+        spl += 8;
+      } else {
+        unsigned m = min(8, pe - p);
+        for (unsigned i = 0; i < m; i++) {
+          int sprite = *spl++;
 
-        int sprite = *spl++;
-
-        if (sprite) {     // Sprite: Ja
-          int spritenum = SPRITENUM(sprite);
-          if (sprite & 0x4000) {   // Sprite: Hinter Text
-            if (chr & 0x80) {
-              cpu.vic.fgcollision |= spritenum;
-              pixel = fgcol;
-            } else pixel = bgcol;
-          } else {              // Sprite: Vor Text
-            if (chr & 0x80) cpu.vic.fgcollision |= spritenum;
-            pixel = sprite & 0x0f;
+          if (sprite) {     // Sprite: Ja
+            int spritenum = SPRITENUM(sprite);
+            if (sprite & 0x4000) {   // Sprite: Hinter Text
+              if (chr & 0x80) {
+                cpu.vic.fgcollision |= spritenum;
+                pixel = fgcol;
+              } else pixel = bgcol;
+            } else {              // Sprite: Vor Text
+              if (chr & 0x80) cpu.vic.fgcollision |= spritenum;
+              pixel = sprite & 0x0f;
+            }
+          } else {                // Kein Sprite
+            pixel = (chr & 0x80) ? fgcol : bgcol;
           }
-        } else {                // Kein Sprite
-          pixel = (chr & 0x80) ? fgcol : bgcol;
-        }
 
-        chr = chr << 1;
-        *p++ = cpu.vic.palette[pixel];
+          chr = chr << 1;
+          *p++ = pixel;
+        }
       }
     } while (p < pe);
     PRINTOVERFLOWS
-  }
-  else //Keine Sprites
+  } else { //Keine Sprites
+    const uint8_t * const cset = cpu.vic.charsetPtr;
+    const uint8_t * const lmChr = cpu.vic.lineMemChr;
+    const uint8_t * const lmCol = cpu.vic.lineMemCol;
+
     while (p < pe - 8) {
-
-      BADLINE(x);
-
-      uint32_t td = cpu.vic.lineMemChr[x];
-      bgcol = cpu.vic.palette[cpu.vic.R[0x21 + ((td >> 6) & 0x03)]];
-      chr = cpu.vic.charsetPtr[(td & 0x3f) * 8];
-      fgcol = cpu.vic.palette[cpu.vic.lineMemCol[x]];
+      if (!isBadline) cpu_clock_1();
+      uint32_t td = lmChr[x];
+      bgcol = cpu.vic.R[0x21 + ((td >> 6) & 0x03)] & 0x0f;
+      chr = cset[(td & 0x3f) * 8];
+      fgcol = lmCol[x] & 0x0f;
       x++;
-
-      *p++ = (chr & 0x80) ? fgcol : bgcol;
-      *p++ = (chr & 0x40) ? fgcol : bgcol;
-      *p++ = (chr & 0x20) ? fgcol : bgcol;
-      *p++ = (chr & 0x10) ? fgcol : bgcol;
-      *p++ = (chr & 0x08) ? fgcol : bgcol;
-      *p++ = (chr & 0x04) ? fgcol : bgcol;
-      *p++ = (chr & 0x02) ? fgcol : bgcol;
-      *p++ = (chr & 0x01) ? fgcol : bgcol;
-
-    };
-  while (p < pe) {
-
-    BADLINE(x);
-
-    uint32_t td = cpu.vic.lineMemChr[x];
-    bgcol = cpu.vic.palette[cpu.vic.R[0x21 + ((td >> 6) & 0x03)]];
-    chr = cpu.vic.charsetPtr[(td & 0x3f) * 8];
-    fgcol = cpu.vic.palette[cpu.vic.lineMemCol[x]];
-
-    x++;
-
-    *p++ = (chr & 0x80) ? fgcol : bgcol; if (p >= pe) break;
-    *p++ = (chr & 0x40) ? fgcol : bgcol; if (p >= pe) break;
-    *p++ = (chr & 0x20) ? fgcol : bgcol; if (p >= pe) break;
-    *p++ = (chr & 0x10) ? fgcol : bgcol; if (p >= pe) break;
-    *p++ = (chr & 0x08) ? fgcol : bgcol; if (p >= pe) break;
-    *p++ = (chr & 0x04) ? fgcol : bgcol; if (p >= pe) break;
-    *p++ = (chr & 0x02) ? fgcol : bgcol; if (p >= pe) break;
-    *p++ = (chr & 0x01) ? fgcol : bgcol;
-
-  };
-  PRINTOVERFLOW
-  while (x<40) {BADLINE(x); x++;}
+      emit_8px_1bpp(p, chr, fgcol, bgcol);
+    }
+    while (p < pe) {
+      if (!isBadline) cpu_clock_1();
+      uint32_t td = lmChr[x];
+      bgcol = cpu.vic.R[0x21 + ((td >> 6) & 0x03)] & 0x0f;
+      chr = cset[(td & 0x3f) * 8];
+      fgcol = lmCol[x] & 0x0f;
+      x++;
+      emit_8px_1bpp_partial(p, pe, chr, fgcol, bgcol);
+    }
+    PRINTOVERFLOW
+  }
+  vic_end_line(isBadline, x);
 }
 
 /*****************************************************************************************************/
@@ -1267,10 +1081,10 @@ void mode7 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
 /*****************************************************************************************************/
 
 typedef void (*modes_t)( tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc ); //Funktionspointer
-const modes_t modes[8] = {mode0, mode1, mode2, mode3, mode4, mode5, mode6, mode7};
+const modes_t DRAM_ATTR modes[8] = {mode0, mode1, mode2, mode3, mode4, mode5, mode6, mode7};
 
 
-void vic_do(void) {
+void IRAM_ATTR vic_do(void) {
 
   uint16_t vc;
   uint16_t xscroll;
@@ -1628,8 +1442,13 @@ noDisplayIncRC:
   cpu.vic.spriteCycles3_7 = 0;
 
   if (cpu.vic.lineHasSprites) {
-	cpu.vic.lineHasSprites = 0;
-    memset(cpu.vic.spriteLine, 0, sizeof(cpu.vic.spriteLine) );
+    cpu.vic.lineHasSprites = 0;
+    if (cpu.vic.spriteMaxX > cpu.vic.spriteMinX) {
+      memset(&cpu.vic.spriteLine[cpu.vic.spriteMinX], 0,
+             (size_t)(cpu.vic.spriteMaxX - cpu.vic.spriteMinX) * sizeof(uint16_t));
+    }
+    cpu.vic.spriteMinX = 0;
+    cpu.vic.spriteMaxX = 0;
   }
 
   uint32_t spriteYCheck = cpu.vic.R[0x15]; //Sprite enabled Register
@@ -1639,6 +1458,14 @@ noDisplayIncRC:
     unsigned short R17 = cpu.vic.R[0x17]; //Sprite-y-expansion
     unsigned char collision = 0;
     short lastSpriteNum = 0;
+    uint16_t minX = SPRITE_MAX_X + 48;
+    uint16_t maxX = 0;
+
+    #define SET_SPR_PIXEL(dst, col) do { \
+      const uint16_t _prev = *(dst); \
+      if (_prev == 0) *(dst) = (col); \
+      else collision |= b | (1 << ((_prev >> 8) & 0x07)); \
+    } while (0)
 
     for (unsigned short i = 0; i < 8; i++) {
       if (!spriteYCheck) break;
@@ -1674,116 +1501,84 @@ noDisplayIncRC:
           unsigned short lineOfSprite = r - y;
           if (R17 & b) lineOfSprite = lineOfSprite / 2; // Y-Expansion
           unsigned short spriteadr = cpu.vic.bank | cpu.RAM[cpu.vic.videomatrix + (1024 - 8) + i] << 6 | (lineOfSprite * 3);
-          unsigned spriteData = ((unsigned)cpu.RAM[ spriteadr ] << 16) | ((unsigned)cpu.RAM[ spriteadr + 1 ] << 8) | ((unsigned)cpu.RAM[ spriteadr + 2 ]);
+          uint32_t spriteData = ((uint32_t)cpu.RAM[ spriteadr ] << 16) | ((uint32_t)cpu.RAM[ spriteadr + 1 ] << 8) | ((uint32_t)cpu.RAM[ spriteadr + 2 ]);
 
           if (!spriteData) continue;
           cpu.vic.lineHasSprites = 1;
+          if (x < minX) minX = x;
 
           uint16_t * slp = &cpu.vic.spriteLine[x]; //Sprite-Line-Pointer
           unsigned short upperByte = ( 0x80 | ( (cpu.vic.MDP & b) ? 0x40 : 0 ) | i ) << 8; //Bit7 = Sprite "da", Bit 6 = Sprite-Priorität vor Grafik/Text, Bits 3..0 = Spritenummer
+          uint32_t bits = spriteData << 8;
 
           //Sprite in Spritezeile schreiben:
           if ((cpu.vic.MMC & b) == 0) { // NO MULTICOLOR
-
-            uint16_t color = upperByte | cpu.vic.R[0x27 + i];
+            const uint16_t color = upperByte | cpu.vic.R[0x27 + i];
 
             if ((cpu.vic.MXE & b) == 0) { // NO MULTICOLOR, NO SPRITE-EXPANSION
-
-              for (unsigned cnt = 0; (spriteData > 0) && (cnt < 24); cnt++) {
-                int c = (spriteData >> 23) & 0x01;
-                spriteData = (spriteData << 1);
-
-                if (c) {
-                  if (*slp == 0) *slp = color;
-                  else collision |= b | (1 << ((*slp >> 8) & 0x07));
-                }
+              while (bits) {
+                if (bits & 0x80000000u) SET_SPR_PIXEL(slp, color);
+                bits <<= 1;
                 slp++;
-
               }
-
             } else {    // NO MULTICOLOR, SPRITE-EXPANSION
-
-              for (unsigned cnt = 0; (spriteData > 0) && (cnt < 24); cnt++) {
-                int c = (spriteData >> 23) & 0x01;
-                spriteData = (spriteData << 1);
-                //So wie oben, aber zwei gleiche Pixel
-
-                if (c) {
-                  if (*slp == 0) *slp = color;
-                  else collision |= b | (1 << ((*slp >> 8) & 0x07));
-                  slp++;
-                  if (*slp == 0) *slp = color;
-                  else collision |= b | (1 << ((*slp >> 8) & 0x07));
-                  slp++;
-                } else {
-                  slp += 2;
+              while (bits) {
+                if (bits & 0x80000000u) {
+                  SET_SPR_PIXEL(slp, color);
+                  SET_SPR_PIXEL(slp + 1, color);
                 }
-
+                bits <<= 1;
+                slp += 2;
               }
             }
-
-
-
           } else { // MULTICOLOR
-            /* Im Mehrfarbenmodus (Multicolor-Modus) bekommen alle Sprites zwei zusätzliche gemeinsame Farben.
-              Die horizontale Auflösung wird von 24 auf 12 halbiert, da bei der Sprite-Definition jeweils zwei Bits zusammengefasst werden.
-            */
-            uint16_t colors[4];
-            //colors[0] = 1; //dummy, color 0 is transparent
-            colors[1] = upperByte | cpu.vic.R[0x25];
-            colors[2] = upperByte | cpu.vic.R[0x27 + i];
-            colors[3] = upperByte | cpu.vic.R[0x26];
+            const uint16_t colors[4] = {
+              0,
+              (uint16_t)(upperByte | cpu.vic.R[0x25]),
+              (uint16_t)(upperByte | cpu.vic.R[0x27 + i]),
+              (uint16_t)(upperByte | cpu.vic.R[0x26]),
+            };
 
             if ((cpu.vic.MXE & b) == 0) { // MULTICOLOR, NO SPRITE-EXPANSION
-              for (unsigned cnt = 0; (spriteData > 0) && (cnt < 24); cnt++) {
-                int c = (spriteData >> 22) & 0x03;
-                spriteData = (spriteData << 2);
-
+              while (bits) {
+                const uint32_t c = bits >> 30;
+                bits <<= 2;
                 if (c) {
-                  if (*slp == 0) *slp = colors[c];
-                  else collision |= b | (1 << ((*slp >> 8) & 0x07));
-                  slp++;
-                  if (*slp == 0) *slp = colors[c];
-                  else collision |= b | (1 << ((*slp >> 8) & 0x07));
-                  slp++;
-                } else {
-                  slp += 2;
+                  const uint16_t col = colors[c];
+                  SET_SPR_PIXEL(slp, col);
+                  SET_SPR_PIXEL(slp + 1, col);
                 }
-
+                slp += 2;
               }
-
             } else {    // MULTICOLOR, SPRITE-EXPANSION
-              for (unsigned cnt = 0; (spriteData > 0) && (cnt < 24); cnt++) {
-                int c = (spriteData >> 22) & 0x03;
-                spriteData = (spriteData << 2);
-
-                //So wie oben, aber vier gleiche Pixel
+              while (bits) {
+                const uint32_t c = bits >> 30;
+                bits <<= 2;
                 if (c) {
-                  if (*slp == 0) *slp = colors[c];
-                  else collision |= b | (1 << ((*slp >> 8) & 0x07));
-                  slp++;
-                  if (*slp == 0) *slp = colors[c];
-                  else collision |= b | (1 << ((*slp >> 8) & 0x07));
-                  slp++;
-                  if (*slp == 0) *slp = colors[c];
-                  else collision |= b | (1 << ((*slp >> 8) & 0x07));
-                  slp++;
-                  if (*slp == 0) *slp = colors[c];
-                  else collision |= b | (1 << ((*slp >> 8) & 0x07));
-                  slp++;
-                } else {
-                  slp += 4;
+                  const uint16_t col = colors[c];
+                  SET_SPR_PIXEL(slp, col);
+                  SET_SPR_PIXEL(slp + 1, col);
+                  SET_SPR_PIXEL(slp + 2, col);
+                  SET_SPR_PIXEL(slp + 3, col);
                 }
-
+                slp += 4;
               }
-
             }
           }
 
+          const uint16_t endX = (uint16_t)(slp - cpu.vic.spriteLine);
+          if (endX > maxX) maxX = endX;
         }
         else lastSpriteNum = 0;
       }
 
+    }
+
+    #undef SET_SPR_PIXEL
+
+    if (cpu.vic.lineHasSprites) {
+      cpu.vic.spriteMinX = minX;
+      cpu.vic.spriteMaxX = maxX;
     }
 
     if (collision) {
@@ -1833,10 +1628,11 @@ void fastFillLineNoSprites(tpixel * p, const tpixel * pe, const uint16_t col) {
   while (p < pe) {
 		*p++ = col;
 		i = (i + 1) & 0x07;
-		if (!i) CYCLES(1);
+		if (!i) {
+      if (cpu.vic.badline) cia_clockt(1);
+      else cpu_clock_1();
+    }
   }
-
-
 }
 
 void fastFillLine(tpixel * p, const tpixel * pe, const uint16_t col, uint16_t *  spl) {
@@ -1846,7 +1642,10 @@ void fastFillLine(tpixel * p, const tpixel * pe, const uint16_t col, uint16_t * 
     while ( p < pe ) {
 		SPRITEORFIXEDCOLOR();
 		i = (i + 1) & 0x07;
-		if (!i) CYCLES(1);
+		if (!i) {
+      if (cpu.vic.badline) cia_clockt(1);
+      else cpu_clock_1();
+    }
     };
 
   } else {

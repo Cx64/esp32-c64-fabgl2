@@ -7,7 +7,7 @@ Questo progetto implementa l'emulatore Commodore 64 (basato sul core MCUME / Tee
 1. **MCU e Memoria**
    - **SoC**: `ESP32-PICO-D4` (Dual-Core Xtensa LX6 @ 240 MHz)
    - **Flash**: `4 MB` (`CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y`)
-   - **PSRAM**: Abilitata obbligatoriamente (`CONFIG_SPIRAM=y`, `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`, `CONFIG_SPIRAM_CACHE_WORKAROUND=y` per compatibilità con `ESP32-PICO-D4` rev `v1.0` in modalità cache `even/odd` su entrambi i core) per ospitare i segmenti `.bss` estesi (`EXT_RAM_BSS_ATTR`, inclusi i 64 KB di RAM C64 e il buffer indicizzato delle scanline) preservando la DRAM interna per DMA, stack ISR e ULP.
+   - **PSRAM & DRAM**: PSRAM abilitata (`CONFIG_SPIRAM=y`, `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`, `CONFIG_SPIRAM_CACHE_WORKAROUND=y` per compatibilità con `ESP32-PICO-D4` rev `v1.0` in modalità cache `even/odd` su entrambi i core) per ospitare i buffer `.bss` grandi/cold (`s_entries`, `s_pendingPrgData`) e l'heap esteso; lo stato hot di emulazione (`cpu` + `playSID`, ~66.5 KB) risiede invece in DRAM interna a zero wait-state per garantire 50 Hz PAL pieni anche con 8 sprite attivi.
 
 2. **Framework e Build System**
    - **ESP-IDF v6.x puro (CMake)** (`cmake_minimum_required(VERSION 3.22)`).

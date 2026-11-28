@@ -71,8 +71,7 @@ void w_ramz( uint32_t address, uint8_t value )	{
 	cpu.RAM[address]=value;  //zeropage
 	if (address==1) {	//6510 Port
 		value &= 0x07;
-		cpu.plamap_r = (rarray_t*)&PLA_READ[value];
-		cpu.plamap_w = (warray_t*)&PLA_WRITE[value];
+		cpu.plaMode = value;
 	  } 
 	} 
 void w_vic( uint32_t address, uint8_t value )	{ vic_write(address, value); }
@@ -1078,7 +1077,8 @@ void resetPLA(void) {
 	};
 
 	cpu.RAM[0] = 0x2F;
-	cpu.RAM[1] = 0x1F;	
+	cpu.RAM[1] = 0x1F;
+	cpu.plaMode = 0x07;
 
 /* Cartriges : 
 Normal   8kB cartridge at $8000       (ROML):      GAME = 1, EXROM = 0
@@ -1093,6 +1093,7 @@ Ultimax 16kB cartridge at $8000/$e000 (ROML,ROMH): GAME = 0, EXROM = 1
 	cpu._exrom = 0;	
 #endif	
 
+#if 0
 	if (cpu._game == 1 && cpu._exrom==0) {
 		cpu.plamap_r = (rarray_t*)&PLA_READ_CARTRIGE_10[0x07];
 		cpu.plamap_w = (warray_t*)&PLA_WRITE[0x07];		
@@ -1111,4 +1112,7 @@ Ultimax 16kB cartridge at $8000/$e000 (ROML,ROMH): GAME = 0, EXROM = 1
 		cpu.plamap_r = (rarray_t*)&PLA_READ[0x07];
 		cpu.plamap_w = (warray_t*)&PLA_WRITE[0x07];
 	}
+#endif
+	cpu.plamap_r = nullptr;
+	cpu.plamap_w = nullptr;
 }

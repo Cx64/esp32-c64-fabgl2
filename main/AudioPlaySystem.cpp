@@ -5,6 +5,7 @@ extern "C" {
 #ifdef HAS_SND
 #include <stdint.h>
 #include <string.h>
+#include "esp_timer.h"
 #include "AudioPlaySystem.h"
 #include "c64_fabgl_bridge.h"
 
@@ -145,7 +146,10 @@ void AudioPlaySystem::step(void)
         c64_bridge_audio_silence(DEFAULT_SAMPLESIZE);
         return;
     }
+    const int64_t t0 = esp_timer_get_time();
     snd_Mixer16(s_mixBuffer, DEFAULT_SAMPLESIZE);
+    const int64_t t1 = esp_timer_get_time();
+    c64_bridge_record_sid_us((uint32_t)(t1 - t0));
     c64_bridge_audio_submit_s16(s_mixBuffer, DEFAULT_SAMPLESIZE);
 }
 

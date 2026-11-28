@@ -36,6 +36,7 @@ void AudioPlaySID::begin(void)
 	sidptr = &sid;
 	this->reset();
 	setSampleParameters(CLOCKFREQ, SAMPLERATE);
+	sid.enable_external_filter(false);
 	playing = true;
 }
 

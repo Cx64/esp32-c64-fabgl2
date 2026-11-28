@@ -88,9 +88,11 @@ struct tcpu {
 
   r_rarr_ptr_t plamap_r; //Memory-Mapping read
   w_rarr_ptr_t plamap_w; //Memory-Mapping write
+  uint8_t plaMode;
   uint8_t _exrom:1, _game:1;
   uint8_t nmiLine;
   uint8_t swapJoysticks;
+  int cyclesPending;
 
   tvic vic;
   tcia cia1;
@@ -116,6 +118,9 @@ void cpu_reset();
 void cpu_nmi();
 void cpu_clearNmi();
 void cpu_clock(int cycles);
+static inline void cpu_clock_1(void) {
+  if (++cpu.cyclesPending > 0) cpu_clock(0);
+}
 void cpu_setExactTiming();
 void cpu_disableExactTiming();
 

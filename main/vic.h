@@ -66,6 +66,8 @@ struct tvic {
   uint8_t badline;
   uint8_t BAsignal;
   uint8_t lineHasSprites;
+  uint16_t spriteMinX;
+  uint16_t spriteMaxX;
   int8_t spriteCycles0_2;
   int8_t spriteCycles3_7;
   int fgcollision;
@@ -119,7 +121,7 @@ struct tvic {
   };
 
   //tsprite spriteInfo[8];//todo
-  uint16_t spriteLine[SPRITE_MAX_X];
+  alignas(4) uint16_t spriteLine[SPRITE_MAX_X + 48];
 
   uint8_t lineMemChr[40];
   uint8_t lineMemCol[40];

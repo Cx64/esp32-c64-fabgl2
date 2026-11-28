@@ -447,6 +447,10 @@ void Filter::clock(cycle_count delta_t,
     break;
   }
 
+  if (Vi == 0 && (Vbp | Vlp | Vhp) == 0) {
+    return;
+  }
+
   // Maximum delta cycles for the filter to work satisfactorily under current
   // cutoff frequency and resonance constraints is approximately 8.
   cycle_count delta_t_flt = 8;
