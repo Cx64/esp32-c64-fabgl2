@@ -126,6 +126,7 @@ The firmware version is tracked in [`version.txt`](version.txt), which ESP-IDF a
 - [`CMakeLists.txt`](CMakeLists.txt) — Root ESP-IDF CMake project configuration and FabGL2 component discovery
 - [`version.txt`](version.txt) — Application version string read by ESP-IDF at build time
 - [`CHANGELOG.md`](CHANGELOG.md) — Release history and changelog
+- [`ROADMAP.md`](ROADMAP.md) — Planned features and future enhancements
 - [`sdkconfig.defaults`](sdkconfig.defaults) — Default configuration (4 MB Flash, PSRAM + rev1 cache workaround, `CPU0` main task affinity, ULP FSM, FATFS LFN)
 - [`partitions.csv`](partitions.csv) — Custom 4 MB partition table (`factory` + `ota_0`)
 - [`GEMINI.md`](GEMINI.md) — Hardware and architectural constraints for TTGO VGA32
