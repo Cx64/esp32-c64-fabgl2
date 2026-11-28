@@ -87,7 +87,7 @@ void cia2_write(uint32_t address, uint8_t value) {
 	  break; //Timer A LO
     case 0x05 : {
         cpu.cia2.W[address] = value;
-        if ((cpu.cia2.R[0x0E] & 0x01) == 0) cpu.cia2.R[address] = value;
+        if ((cpu.cia2.R[0x0E] & 0x01) == 0) cpu.cia2.R16[0x04 / 2] = cpu.cia2.W16[0x04 / 2];
       }
 	  break; //Timer A HI
     case 0x06 : {
@@ -96,7 +96,7 @@ void cia2_write(uint32_t address, uint8_t value) {
 	  break; //Timer B LO
     case 0x07 : {
         cpu.cia2.W[address] = value;
-        if ((cpu.cia2.R[0x0F] & 0x01) == 0) cpu.cia2.R[address] = value;
+        if ((cpu.cia2.R[0x0F] & 0x01) == 0) cpu.cia2.R16[0x06 / 2] = cpu.cia2.W16[0x06 / 2];
       }
       break; //Timer B HI
 

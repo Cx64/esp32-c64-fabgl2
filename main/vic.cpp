@@ -355,12 +355,12 @@ void IRAM_ATTR mode1 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t
               int spritenum = SPRITENUM(sprite);
               pixel = sprite & 0x0f; //Hintergrundgrafik
               if (sprite & 0x4000) {  // MDP = 1
-                if (chr & 0x80) {  //Vordergrundpixel ist gesetzt
+                if (c & 0x02) {  //Vordergrundpixel ist gesetzt (10/11)
                   cpu.vic.fgcollision |= spritenum;
                   pixel = colors[c];
                 }
               } else {          // MDP = 0
-                if (chr & 0x80) cpu.vic.fgcollision |= spritenum; //Vordergrundpixel ist gesetzt
+                if (c & 0x02) cpu.vic.fgcollision |= spritenum; //Vordergrundpixel ist gesetzt
               }
             } else { // Kein Sprite
               pixel = colors[c];
@@ -373,12 +373,12 @@ void IRAM_ATTR mode1 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t
               int spritenum = SPRITENUM(sprite);
               pixel = sprite & 0x0f; //Hintergrundgrafik
               if (sprite & 0x4000) {  // MDP = 1
-                if (chr & 0x80) { //Vordergrundpixel ist gesetzt
+                if (c & 0x02) { //Vordergrundpixel ist gesetzt (10/11)
                   cpu.vic.fgcollision |= spritenum;
                   pixel = colors[c];
                 }
               } else {          // MDP = 0
-                if (chr & 0x80) cpu.vic.fgcollision |= spritenum; //Vordergrundpixel ist gesetzt
+                if (c & 0x02) cpu.vic.fgcollision |= spritenum; //Vordergrundpixel ist gesetzt
               }
             } else { // Kein Sprite
               pixel = colors[c];
@@ -470,7 +470,6 @@ void IRAM_ATTR mode2 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t
         for (unsigned i = 0; i < m; i++) {
           int sprite = *spl++;
 
-          chr = chr << 1;
           if (sprite) {     // Sprite: Ja
             int spritenum = SPRITENUM(sprite);
             pixel = sprite & 0x0f; //Hintergrundgrafik
@@ -483,10 +482,11 @@ void IRAM_ATTR mode2 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t
               if (chr & 0x80) cpu.vic.fgcollision |= spritenum; //Vordergrundpixel ist gesetzt
             }
           } else {            // Kein Sprite
-            pixel = (chr & 0x80) ? fgcol : (uint8_t)cpu.vic.B0C;
+            pixel = (chr & 0x80) ? fgcol : bgcol;
           }
 
           *p++ = pixel;
+          chr = chr << 1;
         }
       }
     } while (p < pe);
@@ -665,7 +665,7 @@ void IRAM_ATTR mode4 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t
               if (chr & 0x80) {
                 cpu.vic.fgcollision |= spritenum;
                 pixel = fgcol;
-              } else pixel = bgcol;
+              } else pixel = sprite & 0x0f;
             } else {              // Sprite: Vor Text
               if (chr & 0x80) cpu.vic.fgcollision |= spritenum;
               pixel = sprite & 0x0f;

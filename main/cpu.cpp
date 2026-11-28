@@ -114,8 +114,8 @@ static __attribute__((noinline)) void IRAM_ATTR write6502_slow(uint16_t address,
 {
     if (address < 0x0100u) {
         cpu.RAM[address] = value;
-        if (__builtin_expect(address == 1, 0)) {
-            cpu.plaMode = value & 0x07u;
+        if (__builtin_expect(address <= 1u, 0)) {
+            cpu.plaMode = (uint8_t)(((cpu.RAM[0x01] & cpu.RAM[0x00]) | (~cpu.RAM[0x00])) & 0x07u);
         }
         return;
     }
@@ -292,7 +292,6 @@ static __attribute__((noinline)) void cpu_exec_rare(uint8_t opcode)
     /* Undocumented / extra NOPs */
     switch (opcode) {
         case 0x1A: case 0x3A: case 0x5A: case 0x7A: case 0xDA: case 0xFA:
-        case 0x1C: /* matches Teensy64 commented-out absx_t on 0x1C */
             return;
         case 0x80: case 0x82: case 0x89: case 0xC2: case 0xE2:
         case 0x04: case 0x44: case 0x64:
@@ -302,7 +301,7 @@ static __attribute__((noinline)) void cpu_exec_rare(uint8_t opcode)
         case 0x0C:
             cpu.pc += 2;
             return;
-        case 0x3C: case 0x5C: case 0x7C: case 0xDC: case 0xFC: {
+        case 0x1C: case 0x3C: case 0x5C: case 0x7C: case 0xDC: case 0xFC: {
             const uint16_t b = rare_rd(cpu.pc) | ((uint16_t)rare_rd((uint16_t)(cpu.pc + 1)) << 8);
             cpu.pc += 2;
             if (((b + cpu.x) ^ b) & 0xFF00u) cpu.ticks++;
@@ -371,7 +370,9 @@ static __attribute__((noinline)) void cpu_exec_rare(uint8_t opcode)
                 if (cpu.cpustatus & FLAG_SIGN) cpu.cpustatus |= FLAG_CARRY; else cpu.cpustatus &= ~FLAG_CARRY;
                 break;
             }
-            uint16_t r = (uint16_t)rare_rd(ea) << 1;
+            uint8_t old = rare_rd(ea);
+            if ((ea & 0xF000u) == 0xD000u) rare_wr(ea, old);
+            uint16_t r = (uint16_t)old << 1;
             if (r & 0xFF00u) cpu.cpustatus |= FLAG_CARRY; else cpu.cpustatus &= ~FLAG_CARRY;
             rare_wr(ea, (uint8_t)r);
             cpu.a = rare_setnz((uint8_t)(cpu.a | r));
@@ -383,7 +384,9 @@ static __attribute__((noinline)) void cpu_exec_rare(uint8_t opcode)
                 if (cpu.cpustatus & FLAG_SIGN) cpu.cpustatus |= FLAG_CARRY; else cpu.cpustatus &= ~FLAG_CARRY;
                 break;
             }
-            uint16_t r = ((uint16_t)rare_rd(ea) << 1) | (cpu.cpustatus & FLAG_CARRY);
+            uint8_t old = rare_rd(ea);
+            if ((ea & 0xF000u) == 0xD000u) rare_wr(ea, old);
+            uint16_t r = ((uint16_t)old << 1) | (cpu.cpustatus & FLAG_CARRY);
             if (r & 0xFF00u) cpu.cpustatus |= FLAG_CARRY; else cpu.cpustatus &= ~FLAG_CARRY;
             rare_wr(ea, (uint8_t)r);
             cpu.a = rare_setnz((uint8_t)(cpu.a & r));
@@ -397,6 +400,7 @@ static __attribute__((noinline)) void cpu_exec_rare(uint8_t opcode)
                 break;
             }
             uint8_t v = rare_rd(ea);
+            if ((ea & 0xF000u) == 0xD000u) rare_wr(ea, v);
             if (v & 1u) cpu.cpustatus |= FLAG_CARRY; else cpu.cpustatus &= ~FLAG_CARRY;
             v >>= 1;
             rare_wr(ea, v);
@@ -426,6 +430,7 @@ static __attribute__((noinline)) void cpu_exec_rare(uint8_t opcode)
                 break;
             }
             v = rare_rd(ea);
+            if ((ea & 0xF000u) == 0xD000u) rare_wr(ea, v);
             uint8_t carry = (cpu.cpustatus & FLAG_CARRY) << 7;
             if (v & 1u) cpu.cpustatus |= FLAG_CARRY; else cpu.cpustatus &= ~FLAG_CARRY;
             v = (v >> 1) | carry;
@@ -467,15 +472,21 @@ static __attribute__((noinline)) void cpu_exec_rare(uint8_t opcode)
                 cpu.x = rare_setnz((uint8_t)r);
                 break;
             }
-            uint8_t v = (uint8_t)(rare_rd(ea) - 1u);
+            uint8_t old = rare_rd(ea);
+            if ((ea & 0xF000u) == 0xD000u) rare_wr(ea, old);
+            uint8_t v = (uint8_t)(old - 1u);
             rare_wr(ea, v);
             if (cpu.a >= v) cpu.cpustatus |= FLAG_CARRY; else cpu.cpustatus &= ~FLAG_CARRY;
             rare_setnz((uint8_t)(cpu.a - v));
             break;
         }
-        case 7: { // ISB = INC + SBC
-            uint8_t v = (uint8_t)(rare_rd(ea) + 1u);
-            rare_wr(ea, v);
+        case 7: { // ISB = INC + SBC, or USBC #imm on 0xEB
+            uint8_t v = rare_rd(ea);
+            if (opcode != 0xEB) {
+                if ((ea & 0xF000u) == 0xD000u) rare_wr(ea, v);
+                v = (uint8_t)(v + 1u);
+                rare_wr(ea, v);
+            }
             if (cpu.cpustatus & FLAG_DECIMAL) {
                 sbc_bcd(v, cpu.a, cpu.cpustatus);
             } else {
@@ -654,7 +665,9 @@ do_ldx:
 do_ldy:
     y = val; SET_NZ(y); NEXT_OP();
 do_asl: {
-    uint16_t r = (uint16_t)RD(ea) << 1;
+    uint8_t old = RD(ea);
+    if (__builtin_expect((ea & 0xF000u) == 0xD000u, 0)) WR(ea, old);
+    uint16_t r = (uint16_t)old << 1;
     if (r & 0xFF00u) st |= FLAG_CARRY; else st &= ~FLAG_CARRY;
     WR(ea, r);
     SET_NZ(r);
@@ -662,6 +675,7 @@ do_asl: {
 }
 do_lsr: {
     uint8_t v = RD(ea);
+    if (__builtin_expect((ea & 0xF000u) == 0xD000u, 0)) WR(ea, v);
     if (v & 1u) st |= FLAG_CARRY; else st &= ~FLAG_CARRY;
     v >>= 1;
     WR(ea, v);
@@ -669,7 +683,9 @@ do_lsr: {
     NEXT_OP();
 }
 do_rol: {
-    uint16_t r = ((uint16_t)RD(ea) << 1) | (st & FLAG_CARRY);
+    uint8_t old = RD(ea);
+    if (__builtin_expect((ea & 0xF000u) == 0xD000u, 0)) WR(ea, old);
+    uint16_t r = ((uint16_t)old << 1) | (st & FLAG_CARRY);
     if (r & 0xFF00u) st |= FLAG_CARRY; else st &= ~FLAG_CARRY;
     WR(ea, r);
     SET_NZ(r);
@@ -677,6 +693,7 @@ do_rol: {
 }
 do_ror: {
     uint8_t v = RD(ea);
+    if (__builtin_expect((ea & 0xF000u) == 0xD000u, 0)) WR(ea, v);
     uint8_t carry = (uint8_t)((st & FLAG_CARRY) << 7);
     if (v & 1u) st |= FLAG_CARRY; else st &= ~FLAG_CARRY;
     v = (v >> 1) | carry;
@@ -685,13 +702,17 @@ do_ror: {
     NEXT_OP();
 }
 do_inc: {
-    uint8_t v = (uint8_t)(RD(ea) + 1u);
+    uint8_t old = RD(ea);
+    if (__builtin_expect((ea & 0xF000u) == 0xD000u, 0)) WR(ea, old);
+    uint8_t v = (uint8_t)(old + 1u);
     WR(ea, v);
     SET_NZ(v);
     NEXT_OP();
 }
 do_dec: {
-    uint8_t v = (uint8_t)(RD(ea) - 1u);
+    uint8_t old = RD(ea);
+    if (__builtin_expect((ea & 0xF000u) == 0xD000u, 0)) WR(ea, old);
+    uint8_t v = (uint8_t)(old - 1u);
     WR(ea, v);
     SET_NZ(v);
     NEXT_OP();

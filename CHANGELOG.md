@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and firmware versioning is tracked in [`version.txt`](version.txt).
 
+## [0.4] - 2026-11-28
+
+### Fixed
+- Implemented 6502/6510 Read-Modify-Write (RMW) I/O dummy writes (`$D000..$DFFF`) across official (`ASL`/`LSR`/`ROL`/`ROR`/`INC`/`DEC`) and undocumented (`SLO`/`RLA`/`SRE`/`RRA`/`DCP`/`ISB`) instructions so VIC-II raster IRQ acknowledgments via `DEC $D019` / `ASL $D019` / `LSR $D019` / `INC $D019` clear `$D019` instead of triggering infinite VIC-II IRQ storms (hardware-verified on *Turrican II* intro & title bitmap screen).
+- Fixed 6510 I/O port DDR (`$00`) pull-up handling when updating `cpu.plaMode` on writes to `$00` and `$01`.
+- Fixed undocumented 6502 opcodes `0x1C` (3-byte `NOP abs,X` with page-cross cycle) and `0xEB` (`USBC #imm` without corrupting its immediate operand byte).
+- Fixed VIC-II sprite rendering and priority/collision in `mode1` (multicolor text `c & 0x02` bit-pair check), `mode2` (hires bitmap sprite shift alignment and cell background color `bgcol`), and `mode4` (ECM background-priority sprite pixel).
+- Fixed CIA1 & CIA2 Timer A/B HI (`$DC05/$DC07`, `$DD05/$DD07`) writes to reload the full 16-bit latch when the timer is stopped.
+
 ## [0.3] - 2026-11-28
 
 ### Added

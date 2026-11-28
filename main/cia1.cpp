@@ -55,9 +55,9 @@ void cia1_write(uint32_t address, uint8_t value) {
 
 	switch (address) {
 		case 0x04 : {cpu.cia1.W[address] = value;} ;break; //Timer A LO
-		case 0x05 : {cpu.cia1.W[address] = value; if ((cpu.cia1.R[0x0E] & 0x01) == 0) cpu.cia1.R[address]=value; };break;//Timer A HI
+		case 0x05 : {cpu.cia1.W[address] = value; if ((cpu.cia1.R[0x0E] & 0x01) == 0) cpu.cia1.R16[0x04 / 2] = cpu.cia1.W16[0x04 / 2]; };break;//Timer A HI
 		case 0x06 : {cpu.cia1.W[address] = value;} ;break; //Timer B LO
-		case 0x07 : {cpu.cia1.W[address] = value; if ((cpu.cia1.R[0x0F] & 0x01) == 0) cpu.cia1.R[address]=value; };break; //Timer B HI
+		case 0x07 : {cpu.cia1.W[address] = value; if ((cpu.cia1.R[0x0F] & 0x01) == 0) cpu.cia1.R16[0x06 / 2] = cpu.cia1.W16[0x06 / 2]; };break; //Timer B HI
 
 		//RTC
 		case 0x08 : {
