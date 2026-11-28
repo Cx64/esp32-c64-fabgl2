@@ -1,6 +1,6 @@
 # esp32-c64-fabgl2
 
-A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Flash, PSRAM), ported from MCUME (`esp32c64` / Teensy64 + reSID) to **pure ESP-IDF v6.x (CMake)** using **FabGL2**, with zero Arduino dependencies.
+A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Flash, PSRAM), ported from [MCUME](https://github.com/Jean-MarcHarvengt/MCUME) (`esp32c64` / [Teensy64](https://github.com/FrankBoesing/Teensy64) + [reSID](https://github.com/daglem/reSID)) to **pure [ESP-IDF v6.x](https://github.com/espressif/esp-idf) (CMake)** using **[FabGL2](https://github.com/fdivitto/FabGL2)**, with zero Arduino dependencies.
 
 ## Features
 
@@ -78,8 +78,8 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 
 ### Prerequisites
 
-- **ESP-IDF v6.x** (tested with `v6.1.1`)
-- **FabGL2** placed alongside this repository directory (`../FabGL2/components/fabgl` or `../FabGL2-main`, automatically detected by [`CMakeLists.txt`](CMakeLists.txt))
+- **[ESP-IDF v6.x](https://github.com/espressif/esp-idf)** (tested with `v6.1.1`)
+- **[FabGL2](https://github.com/fdivitto/FabGL2)** placed alongside this repository directory (`../FabGL2/components/fabgl` or `../FabGL2-main`, automatically detected by [`CMakeLists.txt`](CMakeLists.txt))
 
 ### Clone & Build
 
@@ -139,13 +139,24 @@ The firmware version is tracked in [`version.txt`](version.txt), which ESP-IDF a
 
 - **AI Development Environment**: [Google Antigravity](https://antigravity.google/) (`agy`)
 - **LLM**: Google Gemini (Gemini 4)
-- **Framework & SDK**: ESP-IDF v6.x (CMake) + FabGL2
+- **Framework & SDK**: [ESP-IDF v6.x](https://github.com/espressif/esp-idf) (CMake) + [FabGL2](https://github.com/fdivitto/FabGL2)
 
 ## Credits & License
 
-- **MCUME (`esp32c64`)** by Jean-Marc Harvengt
-- **Teensy64** by Frank Bösing
-- **reSID** by Dag Lem
-- **FabGL / FabGL2** display and PS/2 drivers
+- **[MCUME (`esp32c64`)](https://github.com/Jean-MarcHarvengt/MCUME)** by Jean-Marc Harvengt
+- **[Teensy64](https://github.com/FrankBoesing/Teensy64)** by Frank Bösing
+- **[reSID](https://github.com/daglem/reSID)** by Dag Lem
+- **[FabGL2](https://github.com/fdivitto/FabGL2)** (documentation: [fabglib.org](http://www.fabglib.org)) display and PS/2 drivers
+- **[ESP-IDF](https://github.com/espressif/esp-idf)** by Espressif Systems
 
 This project is licensed under the **GNU General Public License v3.0** — see [`LICENSE`](LICENSE) for details.
+
+## Hardware & Screenshots Gallery
+
+> **Yes, that's a LEGO case!** The white enclosure housing the LilyGO TTGO VGA32 is 100% custom-built out of LEGO bricks—complete with a hinged side flap for quick access to the audio and USB power ports. Truly *brick-solid* retro hardware!
+
+| | |
+| :---: | :---: |
+| ![Desk setup running C64 BASIC V2](images/desk_setup_basic_v2.jpg)<br>*Full setup running Commodore 64 BASIC V2 (`38911 BASIC BYTES FREE`)* | ![OSD SD browser](images/osd_sd_browser.jpg)<br>*`F12` OSD file selector browsing `.prg`, `.d64`, and `.d81` images on `/sdcard/c64`* |
+| ![OSD D81 contents](images/osd_d81_contents.jpg)<br>*Browsing inside a Commodore 1581 `.d81` image (35 `PRG` entries)* | ![Turrican II gameplay](images/turrican2_gameplay.jpg)<br>*Turrican II running from `.d81` (`50.1 Hz` PAL, sprites & HUD)* |
+| ![TTGO VGA32 hardware closeup](images/hardware_ttgo_vga32_closeup.jpg)<br>*LilyGO TTGO VGA32 in its custom LEGO brick enclosure with PS/2 keyboard, VGA, GPIO 25 audio, and USB power* | ![VGA-to-HDMI wiring setup](images/hardware_vga_hdmi_wiring.jpg)<br>*Wiring detail with VGA-to-HDMI adapter, audio jack, and USB power bank* |
