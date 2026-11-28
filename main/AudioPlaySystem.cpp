@@ -1,0 +1,152 @@
+extern "C" {
+#include "emuapi.h"
+}
+
+#ifdef HAS_SND
+#include <stdint.h>
+#include <string.h>
+#include "AudioPlaySystem.h"
+#include "c64_fabgl_bridge.h"
+
+static int16_t s_mixBuffer[DEFAULT_SAMPLESIZE];
+
+static const short square[64] = {
+     32767, 32767, 32767, 32767, 32767, 32767, 32767, 32767,
+     32767, 32767, 32767, 32767, 32767, 32767, 32767, 32767,
+     32767, 32767, 32767, 32767, 32767, 32767, 32767, 32767,
+     32767, 32767, 32767, 32767, 32767, 32767, 32767, 32767,
+    -32767,-32767,-32767,-32767,-32767,-32767,-32767,-32767,
+    -32767,-32767,-32767,-32767,-32767,-32767,-32767,-32767,
+    -32767,-32767,-32767,-32767,-32767,-32767,-32767,-32767,
+    -32767,-32767,-32767,-32767,-32767,-32767,-32767,-32767,
+};
+
+#define NOISEBSIZE 0x100
+
+static const short noise[NOISEBSIZE] = {
+    -32767,-32767,-32767,-32767,-32767,-32767,-32767,-32767,-32767,-32767,-32767,-32767,-32767,-32767,-32767,-32767,
+    -32767,-32767,-32767,-32767,-32767,-32767,-32767,-32767,-32767,-32767,-32767,-32767,-32767,-32767, 32767,-32767,
+    -32767,-32767, 32767,-32767,-32767,-32767, 32767,-32767,-32767,-32767, 32767,-32767,-32767,-32767, 32767,-32767,
+    -32767,-32767, 32767,-32767,-32767,-32767, 32767,-32767,-32767,-32767, 32767,-32767,-32767, 32767, 32767,-32767,
+    -32767,-32767, 32767,-32767,-32767, 32767, 32767,-32767,-32767,-32767, 32767,-32767,-32767, 32767, 32767,-32767,
+    -32767,-32767, 32767,-32767,-32767, 32767, 32767,-32767,-32767,-32767, 32767,-32767, 32767, 32767, 32767,-32767,
+     32767,-32767, 32767,-32767,-32767, 32767, 32767,-32767,-32767,-32767, 32767,-32767, 32767, 32767, 32767,-32767,
+     32767,-32767, 32767,-32767,-32767, 32767, 32767,-32767,-32767,-32767, 32767, 32767, 32767, 32767, 32767,-32767,
+     32767,-32767, 32767,-32767,-32767, 32767, 32767,-32767,-32767,-32767, 32767, 32767, 32767, 32767, 32767,-32767,
+     32767,-32767, 32767,-32767,-32767, 32767, 32767,-32767,-32767,-32767,-32767, 32767, 32767, 32767,-32767,-32767,
+     32767,-32767,-32767,-32767,-32767, 32767,-32767,-32767,-32767,-32767, 32767, 32767, 32767, 32767, 32767,-32767,
+     32767,-32767, 32767,-32767,-32767, 32767, 32767,-32767,-32767, 32767,-32767, 32767, 32767, 32767,-32767,-32767,
+     32767, 32767,-32767,-32767,-32767, 32767,-32767,-32767,-32767,-32767, 32767, 32767, 32767, 32767, 32767,-32767,
+     32767,-32767, 32767,-32767,-32767, 32767, 32767,-32767, 32767, 32767,-32767, 32767,-32767, 32767,-32767,-32767,
+     32767, 32767,-32767,-32767,-32767, 32767,-32767,-32767,-32767,-32767, 32767, 32767, 32767, 32767, 32767,-32767,
+     32767,-32767, 32767,-32767,-32767, 32767, 32767, 32767, 32767, 32767,-32767, 32767,-32767, 32767,-32767,-32767,
+};
+
+typedef struct {
+    unsigned int spos;
+    unsigned int sinc;
+    unsigned int vol;
+} Channel;
+
+static volatile bool playing = false;
+static Channel chan[6] = {{0,0,0},{0,0,0},{0,0,0},{0,0,0},{0,0,0},{0,0,0}};
+
+static void snd_Reset(void)
+{
+    memset(chan, 0, sizeof(chan));
+}
+
+#ifdef CUSTOM_SND
+void SND_Process(void * sndbuffer, int sndn);
+#endif
+
+static void snd_Mixer16(int16_t * stream, int len)
+{
+    if (!playing) {
+        memset(stream, 0, (size_t)len * sizeof(int16_t));
+        return;
+    }
+#ifdef CUSTOM_SND
+    SND_Process((void *)stream, len);
+#else
+    const short v0 = (short)chan[0].vol;
+    const short v1 = (short)chan[1].vol;
+    const short v2 = (short)chan[2].vol;
+    const short v3 = (short)chan[3].vol;
+    const short v4 = (short)chan[4].vol;
+    const short v5 = (short)chan[5].vol;
+    for (int i = 0; i < len; ++i) {
+        long s  = (long)v0 * square[(chan[0].spos >> 8) & 0x3f];
+        s      += (long)v1 * square[(chan[1].spos >> 8) & 0x3f];
+        s      += (long)v2 * square[(chan[2].spos >> 8) & 0x3f];
+        s      += (long)v3 * noise[(chan[3].spos >> 8) & (NOISEBSIZE - 1)];
+        s      += (long)v4 * noise[(chan[4].spos >> 8) & (NOISEBSIZE - 1)];
+        s      += (long)v5 * noise[(chan[5].spos >> 8) & (NOISEBSIZE - 1)];
+        *stream++ = (int16_t)(s >> 11);
+        chan[0].spos += chan[0].sinc;
+        chan[1].spos += chan[1].sinc;
+        chan[2].spos += chan[2].sinc;
+        chan[3].spos += chan[3].sinc;
+        chan[4].spos += chan[4].sinc;
+        chan[5].spos += chan[5].sinc;
+    }
+#endif
+}
+
+void AudioPlaySystem::begin(void)
+{
+    c64_bridge_audio_init(DEFAULT_SAMPLERATE);
+}
+
+void AudioPlaySystem::start(void)
+{
+    playing = true;
+}
+
+void AudioPlaySystem::setSampleParameters(float clockfreq, float samplerate)
+{
+    (void)clockfreq;
+    (void)samplerate;
+}
+
+void AudioPlaySystem::reset(void)
+{
+    snd_Reset();
+}
+
+void AudioPlaySystem::stop(void)
+{
+    playing = false;
+    c64_bridge_audio_stop();
+}
+
+bool AudioPlaySystem::isPlaying(void)
+{
+    return playing;
+}
+
+void AudioPlaySystem::sound(int C, int F, int V)
+{
+    if (C >= 0 && C < 6) {
+        chan[C].vol  = (unsigned int)V;
+        chan[C].sinc = (unsigned int)(F >> 1);
+    }
+}
+
+void AudioPlaySystem::buzz(int size, int val)
+{
+    (void)size;
+    (void)val;
+}
+
+void AudioPlaySystem::step(void)
+{
+    if (!playing || c64_bridge_menu_is_open()) {
+        c64_bridge_audio_silence(DEFAULT_SAMPLESIZE);
+        return;
+    }
+    snd_Mixer16(s_mixBuffer, DEFAULT_SAMPLESIZE);
+    c64_bridge_audio_submit_s16(s_mixBuffer, DEFAULT_SAMPLESIZE);
+}
+
+#endif

@@ -1,0 +1,63 @@
+# Nota: registriamo tutti i sorgenti di main/, inclusi reSID/*.cpp e reSID/reSID/*.cc
+idf_component_register(
+    SRCS
+        "main.c"
+        "go.cpp"
+        "emuapi.cpp"
+        "AudioPlaySystem.cpp"
+        "c64_fabgl_bridge.cpp"
+        "c64.cpp"
+        "cia1.cpp"
+        "cia2.cpp"
+        "cpu.cpp"
+        "patches.cpp"
+        "pla.cpp"
+        "roms.cpp"
+        "util.cpp"
+        "vic.cpp"
+        "reSID/reSID.cpp"
+        "reSID/sid.cpp"
+        "reSID/reSID/envelope.cc"
+        "reSID/reSID/extfilt.cc"
+        "reSID/reSID/filter.cc"
+        "reSID/reSID/pot.cc"
+        "reSID/reSID/sid.cc"
+        "reSID/reSID/version.cc"
+        "reSID/reSID/voice.cc"
+        "reSID/reSID/wave.cc"
+        "reSID/reSID/wave6581_PS_.cc"
+        "reSID/reSID/wave6581_PST.cc"
+        "reSID/reSID/wave6581_P_T.cc"
+        "reSID/reSID/wave6581__ST.cc"
+        "reSID/reSID/wave8580_PS_.cc"
+        "reSID/reSID/wave8580_PST.cc"
+        "reSID/reSID/wave8580_P_T.cc"
+        "reSID/reSID/wave8580__ST.cc"
+    INCLUDE_DIRS
+        "."
+        "reSID"
+        "reSID/reSID"
+    REQUIRES
+        fabgl
+        fatfs
+        sdmmc
+        esp_driver_dac
+        esp_driver_sdspi
+        esp_driver_spi
+        esp_driver_gpio
+        esp_timer
+        nvs_flash
+        spi_flash
+)
+
+target_compile_definitions(${COMPONENT_LIB} PRIVATE VERSION="0.16")
+target_compile_options(${COMPONENT_LIB} PRIVATE
+    -O2
+    -fno-strict-aliasing
+    -Wno-unused-parameter
+    -Wno-unused-variable
+    -Wno-unused-but-set-variable
+    -Wno-unused-function
+    -Wno-char-subscripts
+    -Wno-sign-compare
+)

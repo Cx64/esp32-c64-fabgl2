@@ -1,0 +1,1624 @@
+#include "c64_fabgl_bridge.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <ctype.h>
+#include <dirent.h>
+#include <sys/stat.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "esp_attr.h"
+#include "esp_err.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "esp_vfs_fat.h"
+#include "nvs.h"
+#include "nvs_flash.h"
+#include "driver/gpio.h"
+#include "driver/spi_common.h"
+#include "driver/sdspi_host.h"
+#include "driver/dac_continuous.h"
+#include "sdmmc_cmd.h"
+
+#include "fabgl.h"
+#include "dispdrivers/vgadirectcontroller.h"
+#include "comdrivers/ps2controller.h"
+#include "devdrivers/keyboard.h"
+#include "devdrivers/kbdlayouts.h"
+
+extern "C" {
+#include "emuapi.h"
+}
+#include "c64.h"
+
+static const char * TAG = "c64_bridge";
+
+/* =========================================================================
+ * Pinout LilyGO TTGO VGA32 (ESP32-PICO-D4)
+ * ========================================================================= */
+#define SD_PIN_MOSI   GPIO_NUM_12
+#define SD_PIN_MISO   GPIO_NUM_2
+#define SD_PIN_CLK    GPIO_NUM_14
+#define SD_PIN_CS     GPIO_NUM_13
+
+/* =========================================================================
+ * Video State — NO full RGB222 framebuffer in internal DRAM!
+ * - Core 1 is 100% dedicated to VGADirectController::ISRHandler (zero user
+ *   tasks, zero SPI/DAC interrupts, and zero PSRAM accesses inside ISR).
+ * - Completed VIC-II lines are packed to 4-bit color indices (160 B/line,
+ *   32,000 B total in internal SRAM) and expanded 4 scanlines per ISR via
+ *   the precomputed 16-bit RGB222 pair LUT in internal DRAM.
+ * ========================================================================= */
+static fabgl::VGADirectController s_vgaController(false); // manual run() after LUT prefill
+static fabgl::PS2Controller       s_ps2Controller;
+
+static constexpr int SCANLINES_PER_CB  = 4; // m_linesCount = 8 (divides 200, power of 2, ~254 us ISR period)
+static constexpr int C64_PACKED_STRIDE = C64_VGA_WIDTH / 2; // 160 bytes/line (2 pixels/byte)
+static constexpr int OSD_COLS          = 40;
+static constexpr int OSD_ROWS          = 25;
+
+DRAM_ATTR alignas(4) static uint8_t s_vicScratchLine[C64_VGA_WIDTH + 16];
+DRAM_ATTR static uint8_t *          s_packedScanlines = nullptr;
+DRAM_ATTR static uint8_t            s_c64RawPalette[16];
+DRAM_ATTR static uint16_t           s_c64PairLUT[256];
+DRAM_ATTR static uint8_t            s_osdFont[256 * 8];
+DRAM_ATTR static uint8_t            s_osdChars[OSD_ROWS * OSD_COLS];
+DRAM_ATTR static uint8_t            s_osdColors[OSD_ROWS * OSD_COLS]; // (bg << 4) | fg
+DRAM_ATTR static volatile bool      s_osdVisible = false;
+
+static bool s_useItalianLayout = true; // Default: Italian PS/2 keyboard layout
+static bool s_use60HzVga       = true; // Default: QVGA_320x240_60Hz (320x200 viewport); false = VGA_320x200_75Hz
+
+/* Default 16-color C64 palette quantized to 2 bits per channel (RGB222) */
+static const uint8_t s_defaultC64RGB222[16][3] = {
+    {0, 0, 0}, //  0: Black
+    {3, 3, 3}, //  1: White
+    {2, 0, 0}, //  2: Red
+    {2, 3, 3}, //  3: Cyan
+    {2, 1, 2}, //  4: Purple
+    {0, 2, 1}, //  5: Green
+    {0, 0, 2}, //  6: Blue
+    {3, 3, 1}, //  7: Yellow
+    {3, 2, 0}, //  8: Orange
+    {1, 1, 0}, //  9: Brown
+    {3, 1, 1}, // 10: Light Red
+    {1, 1, 1}, // 11: Dark Grey
+    {2, 2, 2}, // 12: Medium Grey
+    {2, 3, 1}, // 13: Light Green
+    {1, 2, 3}, // 14: Light Blue
+    {3, 3, 2}, // 15: Light Grey
+};
+
+static uint8_t s_paletteRGB222[16][3];
+
+/* =========================================================================
+ * Storage & OSD File Browser (.prg and .d64 support)
+ * ========================================================================= */
+static sdmmc_card_t * s_sdCard    = nullptr;
+static bool           s_sdMounted = false;
+static bool           s_spiBusInit = false;
+static char           s_romsDir[128] = "/sdcard";
+static char           s_curDir[256]  = "/sdcard";
+static char           s_mountedD64[256] = "";
+static char           s_selectedFile[128] = "";
+
+enum EntryKind : uint8_t {
+    ENTRY_PARENT_DIR = 0,
+    ENTRY_DIR        = 1,
+    ENTRY_PRG_FILE   = 2,
+    ENTRY_D64_FILE   = 3,
+    ENTRY_D64_PRG    = 4,
+};
+
+struct BrowserEntry {
+    char      name[64];
+    char      disp[38];
+    EntryKind kind;
+    uint8_t   d64Track;
+    uint8_t   d64Sector;
+    uint16_t  blocks;
+};
+
+static constexpr int MAX_BROWSER_ENTRIES = 256;
+EXT_RAM_BSS_ATTR static BrowserEntry s_entries[MAX_BROWSER_ENTRIES];
+static int  s_entryCount = 0;
+static int  s_selIndex   = 0;
+static int  s_topIndex   = 0;
+static bool s_inD64View  = false;
+static char s_statusMsg[41] = "F12: Chiudi | INVIO: Carica | BS: Su";
+
+/* Pending PRG RAM injection buffer in PSRAM */
+EXT_RAM_BSS_ATTR static uint8_t s_pendingPrgData[65536];
+static uint16_t      s_pendingPrgLoadAddr = 0;
+static uint32_t      s_pendingPrgLen      = 0;
+static volatile bool s_hasPendingPrg      = false;
+static int           s_bootWaitFrames     = 0;
+
+/* =========================================================================
+ * Input State — C64 8x8 Keyboard Matrix & Joystick Port 2
+ * ========================================================================= */
+static uint8_t       s_kbdMatrixPAtoPB[8] = {0};
+static uint16_t      s_joyMask            = 0;
+static volatile bool s_restoreNmiPending  = false;
+static volatile bool s_coldResetPending   = false;
+static bool          s_prevF12Down        = false;
+static bool          s_prevF11Down        = false;
+static bool          s_prevPgUpDown       = false;
+static bool          s_prevCtrlAltDel     = false;
+
+/* =========================================================================
+ * Audio State — DAC Continuous Mono on GPIO 25 ONLY
+ * ========================================================================= */
+static dac_continuous_handle_t s_dacHandle  = nullptr;
+static bool                    s_dacStarted = false;
+static uint8_t                 s_dacConvBuf[1024];
+
+/* =========================================================================
+ * NVS Preferences (Keyboard Layout IT/US & VGA 75Hz/60Hz)
+ * ========================================================================= */
+static void load_preferences(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("c64cfg", NVS_READONLY, &h) == ESP_OK) {
+        uint8_t kbdIt = 1;
+        uint8_t vgaHz = 60;
+        if (nvs_get_u8(h, "kbd_it", &kbdIt) == ESP_OK) {
+            s_useItalianLayout = (kbdIt != 0);
+        }
+        if (nvs_get_u8(h, "vga_hz", &vgaHz) == ESP_OK) {
+            s_use60HzVga = (vgaHz != 75);
+        }
+        nvs_close(h);
+    }
+}
+
+static void save_preferences(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("c64cfg", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, "kbd_it", s_useItalianLayout ? 1 : 0);
+        nvs_set_u8(h, "vga_hz", s_use60HzVga ? 60 : 75);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+/* =========================================================================
+ * Palette LUT & Core-1 Isolated VGADirectController Setup
+ * ========================================================================= */
+static void rebuild_palette_luts(void)
+{
+    for (int i = 0; i < 16; ++i) {
+        s_c64RawPalette[i] = s_vgaController.createRawPixel(
+            fabgl::RGB222(s_paletteRGB222[i][0], s_paletteRGB222[i][1], s_paletteRGB222[i][2])
+        );
+    }
+    for (int b = 0; b < 256; ++b) {
+        const uint16_t lo = s_c64RawPalette[b & 0x0F];
+        const uint16_t hi = s_c64RawPalette[(b >> 4) & 0x0F];
+        s_c64PairLUT[b]   = (uint16_t)(lo | (hi << 8));
+    }
+}
+
+struct VgaModeApplyCtx {
+    bool              use60Hz;
+    SemaphoreHandle_t doneSem;
+};
+
+static void vga_mode_worker_task(void * arg)
+{
+    VgaModeApplyCtx * ctx = static_cast<VgaModeApplyCtx *>(arg);
+    if (ctx->use60Hz) {
+        /* Standard 60 Hz 524-line VGA timing with centered 320x200 active viewport */
+        s_vgaController.setResolution(QVGA_320x240_60Hz, C64_VGA_WIDTH, C64_VGA_HEIGHT);
+    } else {
+        /* Standard FabGL2 DirectVGA 320x200@75Hz fullscreen timing */
+        s_vgaController.setResolution(VGA_320x200_75Hz);
+    }
+
+    rebuild_palette_luts();
+
+    for (int i = 0; i < SCANLINES_PER_CB * 2; ++i) {
+        volatile uint8_t * lb = s_vgaController.getDefaultScanlineBuffer(i);
+        if (lb) {
+            memset((void *)lb, s_c64RawPalette[6], C64_VGA_WIDTH);
+        }
+    }
+
+    s_vgaController.run();
+    xSemaphoreGive(ctx->doneSem);
+    vTaskDelete(nullptr);
+}
+
+static void apply_vga_mode_on_core1(bool use60Hz)
+{
+    SemaphoreHandle_t sem = xSemaphoreCreateBinary();
+    if (!sem) {
+        return;
+    }
+    VgaModeApplyCtx ctx = { use60Hz, sem };
+    /* Execute setResolution/end/run on Core 1 where ETS_I2S1_INTR_SOURCE is pinned */
+    xTaskCreatePinnedToCore(vga_mode_worker_task, "vga_mode_cfg", 4096, &ctx, 5, nullptr, 1);
+    xSemaphoreTake(sem, portMAX_DELAY);
+    vSemaphoreDelete(sem);
+}
+
+/* =========================================================================
+ * IRAM Scanline Renderer (VGADirectController Callback on Dedicated Core 1)
+ * Zero PSRAM accesses: reads only internal SRAM/DRAM!
+ * ========================================================================= */
+static void IRAM_ATTR drawScanlineISR(void * arg, uint8_t * dest, int scanLine)
+{
+    (void)arg;
+    const uint8_t * lut = s_c64RawPalette;
+
+    if (s_osdVisible) {
+        for (int line = 0; line < SCANLINES_PER_CB; ++line) {
+            const int y = scanLine + line;
+            if (y < C64_VGA_HEIGHT) {
+                const int textRow  = y >> 3;
+                const int glyphRow = y & 7;
+                const uint8_t * rowChars  = &s_osdChars[textRow * OSD_COLS];
+                const uint8_t * rowColors = &s_osdColors[textRow * OSD_COLS];
+                uint8_t * rowDest = dest + line * C64_VGA_WIDTH;
+
+                for (int col = 0; col < OSD_COLS; ++col) {
+                    const uint8_t ch   = rowChars[col];
+                    const uint8_t attr = rowColors[col];
+                    const uint8_t fg   = lut[attr & 0x0F];
+                    const uint8_t bg   = lut[(attr >> 4) & 0x0F];
+                    const uint8_t bits = s_osdFont[(ch << 3) + glyphRow];
+
+                    /* VGA_PIXELINROW(row, x) == row[x ^ 2] */
+                    rowDest[0] = (bits & 0x20) ? fg : bg;
+                    rowDest[1] = (bits & 0x10) ? fg : bg;
+                    rowDest[2] = (bits & 0x80) ? fg : bg;
+                    rowDest[3] = (bits & 0x40) ? fg : bg;
+                    rowDest[4] = (bits & 0x02) ? fg : bg;
+                    rowDest[5] = (bits & 0x01) ? fg : bg;
+                    rowDest[6] = (bits & 0x08) ? fg : bg;
+                    rowDest[7] = (bits & 0x04) ? fg : bg;
+                    rowDest += 8;
+                }
+            }
+        }
+        return;
+    }
+
+    const uint8_t *  packedBase = s_packedScanlines;
+    const uint16_t * pairLut    = s_c64PairLUT;
+    if (!packedBase) {
+        return;
+    }
+
+    for (int line = 0; line < SCANLINES_PER_CB; ++line) {
+        const int y = scanLine + line;
+        if (y < C64_VGA_HEIGHT) {
+            const uint16_t * src16  = reinterpret_cast<const uint16_t *>(packedBase + y * C64_PACKED_STRIDE);
+            uint32_t *       dest32 = reinterpret_cast<uint32_t *>(dest + line * C64_VGA_WIDTH);
+
+            for (int i = 0; i < (C64_VGA_WIDTH / 4); ++i) {
+                const uint16_t packed2 = src16[i];
+                const uint32_t pair01  = pairLut[packed2 & 0xFFu];
+                const uint32_t pair23  = pairLut[packed2 >> 8];
+                /* Little-endian 32-bit pack matching dest[x ^ 2] */
+                dest32[i] = pair23 | (pair01 << 16);
+            }
+        }
+    }
+}
+
+/* =========================================================================
+ * OSD Text Helpers
+ * ========================================================================= */
+static void osd_clear(uint8_t fg, uint8_t bg)
+{
+    memset(s_osdChars, ' ', sizeof(s_osdChars));
+    memset(s_osdColors, (uint8_t)((bg << 4) | (fg & 0x0F)), sizeof(s_osdColors));
+}
+
+static void osd_print(int col, int row, const char * text, uint8_t fg, uint8_t bg)
+{
+    if (row < 0 || row >= OSD_ROWS || !text) {
+        return;
+    }
+    const uint8_t attr = (uint8_t)((bg << 4) | (fg & 0x0F));
+    while (*text && col < OSD_COLS) {
+        if (col >= 0) {
+            s_osdChars[row * OSD_COLS + col]  = (uint8_t)*text;
+            s_osdColors[row * OSD_COLS + col] = attr;
+        }
+        ++col;
+        ++text;
+    }
+}
+
+static void osd_fill_row(int row, char ch, uint8_t fg, uint8_t bg)
+{
+    if (row < 0 || row >= OSD_ROWS) {
+        return;
+    }
+    const uint8_t attr = (uint8_t)((bg << 4) | (fg & 0x0F));
+    for (int c = 0; c < OSD_COLS; ++c) {
+        s_osdChars[row * OSD_COLS + c]  = (uint8_t)ch;
+        s_osdColors[row * OSD_COLS + c] = attr;
+    }
+}
+
+/* =========================================================================
+ * MicroSD FAT32 Mount (/sdcard on MOSI=12, MISO=2, CLK=14, CS=13)
+ * ========================================================================= */
+static bool mount_sdcard(void)
+{
+    if (s_sdMounted) {
+        return true;
+    }
+
+    sdmmc_host_t host = SDSPI_HOST_DEFAULT();
+    host.slot = SPI2_HOST;
+    host.max_freq_khz = 16000;
+
+    if (!s_spiBusInit) {
+        spi_bus_config_t bus_cfg = {};
+        bus_cfg.mosi_io_num     = SD_PIN_MOSI;
+        bus_cfg.miso_io_num     = SD_PIN_MISO;
+        bus_cfg.sclk_io_num     = SD_PIN_CLK;
+        bus_cfg.quadwp_io_num   = -1;
+        bus_cfg.quadhd_io_num   = -1;
+        bus_cfg.data4_io_num    = -1;
+        bus_cfg.data5_io_num    = -1;
+        bus_cfg.data6_io_num    = -1;
+        bus_cfg.data7_io_num    = -1;
+        bus_cfg.max_transfer_sz = 4096;
+
+        esp_err_t bus_err = spi_bus_initialize((spi_host_device_t)host.slot, &bus_cfg, SPI_DMA_CH_AUTO);
+        if (bus_err != ESP_OK && bus_err != ESP_ERR_INVALID_STATE) {
+            ESP_LOGW(TAG, "spi_bus_initialize failed: %s", esp_err_to_name(bus_err));
+            return false;
+        }
+        s_spiBusInit = true;
+    }
+
+    gpio_pullup_en(SD_PIN_MISO);
+
+    sdspi_device_config_t slot_config = SDSPI_DEVICE_CONFIG_DEFAULT();
+    slot_config.gpio_cs = SD_PIN_CS;
+    slot_config.host_id = (spi_host_device_t)host.slot;
+
+    esp_vfs_fat_sdmmc_mount_config_t mount_config = {};
+    mount_config.format_if_mount_failed = false;
+    mount_config.max_files              = 5;
+    mount_config.allocation_unit_size   = 16 * 1024;
+
+    esp_err_t ret = esp_vfs_fat_sdspi_mount("/sdcard", &host, &slot_config, &mount_config, &s_sdCard);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "SD mount on /sdcard failed (%s) — continuing without SD", esp_err_to_name(ret));
+        s_sdMounted = false;
+        return false;
+    }
+
+    s_sdMounted = true;
+    struct stat st;
+    if (stat("/sdcard/c64", &st) == 0 && S_ISDIR(st.st_mode)) {
+        snprintf(s_romsDir, sizeof(s_romsDir), "/sdcard/c64");
+        snprintf(s_curDir, sizeof(s_curDir), "/sdcard/c64");
+    } else {
+        snprintf(s_romsDir, sizeof(s_romsDir), "/sdcard");
+        snprintf(s_curDir, sizeof(s_curDir), "/sdcard");
+    }
+    ESP_LOGI(TAG, "MicroSD mounted at /sdcard (initial dir: %s)", s_curDir);
+    return true;
+}
+
+/* =========================================================================
+ * D64 1541 Disk Image Helpers
+ * ========================================================================= */
+static long d64_track_sector_offset(uint8_t track, uint8_t sector)
+{
+    if (track < 1 || track > 40) {
+        return -1;
+    }
+    static const uint8_t sectors_per_track[41] = {
+        0,
+        21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21, // 1..17
+        19,19,19,19,19,19,19,                               // 18..24
+        18,18,18,18,18,18,                                  // 25..30
+        17,17,17,17,17,                                     // 31..35
+        17,17,17,17,17                                      // 36..40
+    };
+    if (sector >= sectors_per_track[track]) {
+        return -1;
+    }
+    long total_sectors = 0;
+    for (uint8_t t = 1; t < track; ++t) {
+        total_sectors += sectors_per_track[t];
+    }
+    total_sectors += sector;
+    return total_sectors * 256L;
+}
+
+static bool has_ext_ci(const char * name, const char * ext)
+{
+    const char * dot = strrchr(name, '.');
+    return dot && strcasecmp(dot, ext) == 0;
+}
+
+static int compare_entries(const void * a, const void * b)
+{
+    const BrowserEntry * ea = static_cast<const BrowserEntry *>(a);
+    const BrowserEntry * eb = static_cast<const BrowserEntry *>(b);
+    if (ea->kind == ENTRY_PARENT_DIR) return -1;
+    if (eb->kind == ENTRY_PARENT_DIR) return 1;
+    const bool aDir = (ea->kind == ENTRY_DIR);
+    const bool bDir = (eb->kind == ENTRY_DIR);
+    if (aDir != bDir) return aDir ? -1 : 1;
+    return strcasecmp(ea->name, eb->name);
+}
+
+static void scan_d64_image(const char * d64path)
+{
+    s_entryCount = 0;
+    s_selIndex   = 0;
+    s_topIndex   = 0;
+
+    BrowserEntry & up = s_entries[s_entryCount++];
+    snprintf(up.name, sizeof(up.name), "..");
+    snprintf(up.disp, sizeof(up.disp), "[..] Torna alla cartella SD");
+    up.kind = ENTRY_PARENT_DIR;
+    up.d64Track = 0;
+    up.d64Sector = 0;
+    up.blocks = 0;
+
+    FILE * f = fopen(d64path, "rb");
+    if (!f) {
+        snprintf(s_statusMsg, sizeof(s_statusMsg), "Errore apertura D64");
+        return;
+    }
+
+    uint8_t track  = 18;
+    uint8_t sector = 1;
+    uint8_t secBuf[256];
+    int     guard  = 0;
+
+    while (track != 0 && guard < 32 && s_entryCount < MAX_BROWSER_ENTRIES) {
+        ++guard;
+        long ofs = d64_track_sector_offset(track, sector);
+        if (ofs < 0 || fseek(f, ofs, SEEK_SET) != 0 || fread(secBuf, 1, 256, f) != 256) {
+            break;
+        }
+        const uint8_t nextTrack  = secBuf[0];
+        const uint8_t nextSector = secBuf[1];
+
+        for (int i = 0; i < 8 && s_entryCount < MAX_BROWSER_ENTRIES; ++i) {
+            const uint8_t * ent = &secBuf[i * 32];
+            const uint8_t ftype = ent[2];
+            if ((ftype & 0x07) != 0x02 || ent[3] == 0) {
+                continue; // Only PRG entries
+            }
+
+            BrowserEntry & item = s_entries[s_entryCount++];
+            int pos = 0;
+            for (int c = 0; c < 16; ++c) {
+                uint8_t ch = ent[5 + c];
+                if (ch == 0xA0 || ch == 0x00) {
+                    break;
+                }
+                if (ch < 0x20 || ch > 0x7E) {
+                    ch = '?';
+                }
+                item.name[pos++] = (char)ch;
+            }
+            item.name[pos] = '\0';
+            item.kind      = ENTRY_D64_PRG;
+            item.d64Track  = ent[3];
+            item.d64Sector = ent[4];
+            item.blocks    = (uint16_t)(ent[30] | (ent[31] << 8));
+            char dispName[19];
+            memcpy(dispName, item.name, 18);
+            dispName[18] = '\0';
+            snprintf(item.disp, sizeof(item.disp), "%-18s  %4u BLK PRG", dispName, (unsigned)item.blocks);
+        }
+
+        track  = nextTrack;
+        sector = nextSector;
+    }
+
+    fclose(f);
+    const unsigned prgCount = (s_entryCount > 0) ? (unsigned)((s_entryCount - 1) & 0xFF) : 0u;
+    snprintf(s_statusMsg, sizeof(s_statusMsg), "D64 (%u PRG) | INVIO: Avvia", prgCount);
+}
+
+static void scan_sd_directory(void)
+{
+    s_entryCount = 0;
+    s_selIndex   = 0;
+    s_topIndex   = 0;
+    s_inD64View  = false;
+
+    if (!s_sdMounted && !mount_sdcard()) {
+        snprintf(s_statusMsg, sizeof(s_statusMsg), "SD non rilevata su /sdcard!");
+        return;
+    }
+
+    if (strcmp(s_curDir, "/sdcard") != 0) {
+        BrowserEntry & up = s_entries[s_entryCount++];
+        snprintf(up.name, sizeof(up.name), "..");
+        snprintf(up.disp, sizeof(up.disp), "[..]");
+        up.kind = ENTRY_PARENT_DIR;
+    }
+
+    DIR * dir = opendir(s_curDir);
+    if (!dir) {
+        snprintf(s_curDir, sizeof(s_curDir), "/sdcard");
+        dir = opendir(s_curDir);
+    }
+    if (!dir) {
+        snprintf(s_statusMsg, sizeof(s_statusMsg), "Impossibile leggere %.18s", s_curDir);
+        return;
+    }
+
+    struct dirent * de;
+    while ((de = readdir(dir)) != nullptr && s_entryCount < MAX_BROWSER_ENTRIES) {
+        if (de->d_name[0] == '.') {
+            continue;
+        }
+        char full[520];
+        snprintf(full, sizeof(full), "%.250s/%.255s", s_curDir, de->d_name);
+
+        bool isDir = (de->d_type == DT_DIR);
+        if (de->d_type == DT_UNKNOWN) {
+            struct stat st;
+            if (stat(full, &st) == 0 && S_ISDIR(st.st_mode)) {
+                isDir = true;
+            }
+        }
+
+        if (isDir) {
+            BrowserEntry & item = s_entries[s_entryCount++];
+            snprintf(item.name, sizeof(item.name), "%.63s", de->d_name);
+            snprintf(item.disp, sizeof(item.disp), "[DIR] %.30s", de->d_name);
+            item.kind = ENTRY_DIR;
+        } else if (has_ext_ci(de->d_name, ".prg")) {
+            BrowserEntry & item = s_entries[s_entryCount++];
+            snprintf(item.name, sizeof(item.name), "%.63s", de->d_name);
+            snprintf(item.disp, sizeof(item.disp), "      %.30s", de->d_name);
+            item.kind = ENTRY_PRG_FILE;
+        } else if (has_ext_ci(de->d_name, ".d64")) {
+            BrowserEntry & item = s_entries[s_entryCount++];
+            snprintf(item.name, sizeof(item.name), "%.63s", de->d_name);
+            snprintf(item.disp, sizeof(item.disp), "[D64] %.30s", de->d_name);
+            item.kind = ENTRY_D64_FILE;
+        }
+    }
+    closedir(dir);
+
+    if (s_entryCount > 1) {
+        qsort(s_entries, s_entryCount, sizeof(BrowserEntry), compare_entries);
+    }
+    snprintf(s_statusMsg, sizeof(s_statusMsg), "INVIO:Apri/Avvia  F12/ESC:Ritorna");
+}
+
+static void render_osd_menu(void)
+{
+    osd_clear(14, 6); // Light blue on C64 blue
+    osd_fill_row(0, ' ', 1, 14);
+    osd_print(2, 0, "**** C64 FABGL2 FILE SELECTOR ****", 1, 14);
+
+    char pathLine[41];
+    if (s_inD64View) {
+        const char * base = strrchr(s_mountedD64, '/');
+        snprintf(pathLine, sizeof(pathLine), "D64: %.34s", base ? (base + 1) : s_mountedD64);
+    } else {
+        snprintf(pathLine, sizeof(pathLine), "DIR: %.34s", s_curDir);
+    }
+    osd_fill_row(1, ' ', 7, 6);
+    osd_print(1, 1, pathLine, 7, 6);
+    osd_fill_row(2, '-', 14, 6);
+
+    constexpr int LIST_START_ROW = 3;
+    constexpr int LIST_ROWS      = 19;
+
+    if (s_selIndex < s_topIndex) {
+        s_topIndex = s_selIndex;
+    } else if (s_selIndex >= s_topIndex + LIST_ROWS) {
+        s_topIndex = s_selIndex - LIST_ROWS + 1;
+    }
+
+    if (s_entryCount == 0) {
+        osd_print(3, 10, "Nessun file .PRG / .D64 trovato", 1, 6);
+        osd_print(3, 12, "Copia i file in /sdcard/c64", 15, 6);
+    } else {
+        for (int i = 0; i < LIST_ROWS; ++i) {
+            const int idx = s_topIndex + i;
+            if (idx >= s_entryCount) {
+                break;
+            }
+            const bool selected = (idx == s_selIndex);
+            const uint8_t fg = selected ? 0 : (s_entries[idx].kind == ENTRY_DIR ? 7 : 1);
+            const uint8_t bg = selected ? 13 : 6;
+            if (selected) {
+                osd_fill_row(LIST_START_ROW + i, ' ', fg, bg);
+                osd_print(1, LIST_START_ROW + i, ">", fg, bg);
+            }
+            osd_print(2, LIST_START_ROW + i, s_entries[idx].disp, fg, bg);
+        }
+    }
+
+    osd_fill_row(22, '-', 14, 6);
+    char cfgLine[41];
+    snprintf(cfgLine, sizeof(cfgLine), "F9:Tast(%s) F10:VGA(%s) F11:Joy(%d)",
+             s_useItalianLayout ? "IT" : "US",
+             s_use60HzVga ? "60Hz" : "75Hz",
+             emu_SwapJoysticks(1));
+    osd_print(1, 23, cfgLine, 3, 6);
+    osd_fill_row(24, ' ', 1, 11);
+    osd_print(1, 24, s_statusMsg, 7, 11);
+}
+
+/* =========================================================================
+ * PRG & D64 Extraction + Instant C64 RAM Autoload
+ * ========================================================================= */
+static bool stage_prg_from_file(const char * filepath)
+{
+    FILE * f = fopen(filepath, "rb");
+    if (!f) {
+        return false;
+    }
+    uint8_t hdr[2];
+    if (fread(hdr, 1, 2, f) != 2) {
+        fclose(f);
+        return false;
+    }
+    const uint16_t loadAddr = (uint16_t)(hdr[0] | (hdr[1] << 8));
+    const size_t maxBytes   = 65536u - (size_t)loadAddr;
+    const size_t readBytes  = fread(s_pendingPrgData, 1, maxBytes, f);
+    fclose(f);
+    if (readBytes == 0) {
+        return false;
+    }
+
+    s_pendingPrgLoadAddr = loadAddr;
+    s_pendingPrgLen      = (uint32_t)readBytes;
+    s_bootWaitFrames     = 90; // ~1.8s after cold reset for Kernal BASIC init
+    s_hasPendingPrg      = true;
+    s_coldResetPending   = true;
+    ESP_LOGI(TAG, "Staged PRG '%s': $%04X (%u bytes)", filepath, loadAddr, (unsigned)readBytes);
+    return true;
+}
+
+static bool extract_d64_chain(const char * d64path, uint8_t track, uint8_t sector,
+                              uint16_t * outLoadAddr, uint8_t * dstBuf, uint32_t maxLen, uint32_t * outLen)
+{
+    FILE * f = fopen(d64path, "rb");
+    if (!f) {
+        return false;
+    }
+
+    uint8_t  secBuf[256];
+    bool     firstSector = true;
+    uint32_t written     = 0;
+    uint16_t loadAddr    = 0x0801;
+    int      guard       = 0;
+
+    while (track != 0 && guard < 800) {
+        ++guard;
+        long ofs = d64_track_sector_offset(track, sector);
+        if (ofs < 0 || fseek(f, ofs, SEEK_SET) != 0 || fread(secBuf, 1, 256, f) != 256) {
+            fclose(f);
+            return false;
+        }
+        const uint8_t nextT = secBuf[0];
+        const uint8_t nextS = secBuf[1];
+        const int validEnd  = (nextT == 0) ? (int)nextS : 255;
+        int dataStart       = 2;
+
+        if (firstSector) {
+            if (validEnd < 3) {
+                fclose(f);
+                return false;
+            }
+            loadAddr    = (uint16_t)(secBuf[2] | (secBuf[3] << 8));
+            dataStart   = 4;
+            firstSector = false;
+        }
+
+        for (int i = dataStart; i <= validEnd && i < 256; ++i) {
+            if (written < maxLen && ((uint32_t)loadAddr + written) < 65536u) {
+                dstBuf[written++] = secBuf[i];
+            }
+        }
+        track  = nextT;
+        sector = nextS;
+    }
+
+    fclose(f);
+    if (firstSector || written == 0) {
+        return false;
+    }
+    *outLoadAddr = loadAddr;
+    *outLen      = written;
+    return true;
+}
+
+static bool stage_prg_from_d64(const char * d64path, uint8_t track, uint8_t sector)
+{
+    uint16_t loadAddr = 0;
+    uint32_t len      = 0;
+    if (!extract_d64_chain(d64path, track, sector, &loadAddr, s_pendingPrgData, sizeof(s_pendingPrgData), &len)) {
+        return false;
+    }
+    s_pendingPrgLoadAddr = loadAddr;
+    s_pendingPrgLen      = len;
+    s_bootWaitFrames     = 90;
+    s_hasPendingPrg      = true;
+    s_coldResetPending   = true;
+    ESP_LOGI(TAG, "Staged D64 PRG (T%u/S%u): $%04X (%u bytes)", track, sector, loadAddr, (unsigned)len);
+    return true;
+}
+
+/* =========================================================================
+ * C64 Keyboard Mapping (Italian & US FabGL VirtualKey -> C64 8x8 Matrix PA/PB)
+ * ========================================================================= */
+static inline void matrix_press(uint8_t pa_bit, uint8_t pb_bit)
+{
+    s_kbdMatrixPAtoPB[pa_bit & 7] |= (uint8_t)(1u << (pb_bit & 7));
+}
+
+static inline void matrix_clear_shifts(void)
+{
+    s_kbdMatrixPAtoPB[1] &= (uint8_t)~(1u << 7); // Clear C64 LSHIFT (PA1, PB7)
+    s_kbdMatrixPAtoPB[6] &= (uint8_t)~(1u << 4); // Clear C64 RSHIFT (PA6, PB4)
+}
+
+static inline void matrix_press_unshifted(uint8_t pa_bit, uint8_t pb_bit)
+{
+    matrix_clear_shifts();
+    matrix_press(pa_bit, pb_bit);
+}
+
+static inline void matrix_press_shifted(uint8_t pa_bit, uint8_t pb_bit)
+{
+    matrix_press(pa_bit, pb_bit);
+    matrix_press(1, 7); // Set C64 LSHIFT
+}
+
+/*
+ * Standard C64 CIA1 8x8 Keyboard Matrix:
+ *   PA0: DEL(0), RETURN(1), CRSR_LR(2), F7(3), F1(4), F3(5), F5(6), CRSR_UD(7)
+ *   PA1: 3(0), W(1), A(2), 4(3), Z(4), S(5), E(6), LSHIFT(7)
+ *   PA2: 5(0), R(1), D(2), 6(3), C(4), F(5), T(6), X(7)
+ *   PA3: 7(0), Y(1), G(2), 8(3), B(4), H(5), U(6), V(7)
+ *   PA4: 9(0), I(1), J(2), 0(3), M(4), K(5), O(6), N(7)
+ *   PA5: +(0), P(1), L(2), -(3), .(4), :(5), @(6), ,(7)
+ *   PA6: POUND(0), *(1), ;(2), HOME(3), RSHIFT(4), =(5), UP_ARROW(6), /(7)
+ *   PA7: 1(0), LEFT_ARROW(1), CTRL(2), 2(3), SPACE(4), C=(5), Q(6), STOP(7)
+ */
+static void update_c64_keyboard_and_joy(fabgl::Keyboard * kb)
+{
+    memset(s_kbdMatrixPAtoPB, 0, sizeof(s_kbdMatrixPAtoPB));
+    uint16_t j2 = 0;
+
+    if (!kb || !kb->isKeyboardAvailable()) {
+        s_joyMask = 0;
+        return;
+    }
+
+    /* NOTE: Keep VK_RALT (AltGr) free for Italian @, [, ], #, ~ combinations!
+     * Use VK_LALT + Arrows for C64 cursor keys while Arrows + Ctrl drive Joystick Port 2. */
+    const bool lAltDown  = kb->isVKDown(fabgl::VK_LALT);
+    const bool lShift    = kb->isVKDown(fabgl::VK_LSHIFT);
+    const bool rShift    = kb->isVKDown(fabgl::VK_RSHIFT);
+    const bool ctrlDown  = kb->isVKDown(fabgl::VK_LCTRL) || kb->isVKDown(fabgl::VK_RCTRL);
+
+    /* Modifiers: physical Shift (for letters/C=/cursor/HOME/DEL), C= (GUI), C64 CTRL (TAB) */
+    if (lShift) matrix_press(1, 7);
+    if (rShift) matrix_press(6, 4);
+    if (kb->isVKDown(fabgl::VK_TAB)) matrix_press(7, 2);
+    if (kb->isVKDown(fabgl::VK_LGUI) || kb->isVKDown(fabgl::VK_RGUI)) matrix_press(7, 5);
+
+    /* Joystick Port 2 on Arrow keys + Ctrl (LAlt + Arrows = C64 cursor keys for BASIC editing) */
+    if (!lAltDown) {
+        if (kb->isVKDown(fabgl::VK_UP)    || kb->isVKDown(fabgl::VK_KP_UP))    j2 |= MASK_JOY2_UP;
+        if (kb->isVKDown(fabgl::VK_DOWN)  || kb->isVKDown(fabgl::VK_KP_DOWN))  j2 |= MASK_JOY2_DOWN;
+        if (kb->isVKDown(fabgl::VK_LEFT)  || kb->isVKDown(fabgl::VK_KP_LEFT))  j2 |= MASK_JOY2_LEFT;
+        if (kb->isVKDown(fabgl::VK_RIGHT) || kb->isVKDown(fabgl::VK_KP_RIGHT)) j2 |= MASK_JOY2_RIGHT;
+        if (ctrlDown || kb->isVKDown(fabgl::VK_KP_0) || kb->isVKDown(fabgl::VK_KP_INSERT)) {
+            j2 |= MASK_JOY2_BTN;
+        }
+    } else {
+        if (kb->isVKDown(fabgl::VK_DOWN))  matrix_press_unshifted(0, 7);
+        if (kb->isVKDown(fabgl::VK_UP))    matrix_press_shifted(0, 7);
+        if (kb->isVKDown(fabgl::VK_RIGHT)) matrix_press_unshifted(0, 2);
+        if (kb->isVKDown(fabgl::VK_LEFT))  matrix_press_shifted(0, 2);
+    }
+
+    if (emu_SwapJoysticks(1)) {
+        s_joyMask = (uint16_t)(j2 << 8);
+    } else {
+        s_joyMask = j2;
+    }
+
+    /* Control / Editing / Function keys */
+    if (kb->isVKDown(fabgl::VK_BACKSPACE) || kb->isVKDown(fabgl::VK_DELETE)) matrix_press(0, 0);
+    if (kb->isVKDown(fabgl::VK_INSERT)) matrix_press_shifted(0, 0); // INST
+    if (kb->isVKDown(fabgl::VK_RETURN) || kb->isVKDown(fabgl::VK_KP_ENTER))  matrix_press(0, 1);
+    if (kb->isVKDown(fabgl::VK_SPACE))  matrix_press(7, 4);
+    if (kb->isVKDown(fabgl::VK_ESCAPE)) matrix_press(7, 7); // RUN/STOP
+    if (kb->isVKDown(fabgl::VK_HOME))   matrix_press(6, 3); // CLR/HOME (Shift+HOME = CLR)
+
+    if (kb->isVKDown(fabgl::VK_F1)) matrix_press_unshifted(0, 4);
+    if (kb->isVKDown(fabgl::VK_F2)) matrix_press_shifted(0, 4);
+    if (kb->isVKDown(fabgl::VK_F3)) matrix_press_unshifted(0, 5);
+    if (kb->isVKDown(fabgl::VK_F4)) matrix_press_shifted(0, 5);
+    if (kb->isVKDown(fabgl::VK_F5)) matrix_press_unshifted(0, 6);
+    if (kb->isVKDown(fabgl::VK_F6)) matrix_press_shifted(0, 6);
+    if (kb->isVKDown(fabgl::VK_F7)) matrix_press_unshifted(0, 3);
+    if (kb->isVKDown(fabgl::VK_F8)) matrix_press_shifted(0, 3);
+
+    /* Letters A..Z (check both lowercase and uppercase VirtualKeys) */
+    struct KeyMapEntry { fabgl::VirtualKey lo; fabgl::VirtualKey hi; uint8_t pa; uint8_t pb; };
+    static const KeyMapEntry alphaKeys[26] = {
+        {fabgl::VK_a, fabgl::VK_A, 1, 2}, {fabgl::VK_b, fabgl::VK_B, 3, 4},
+        {fabgl::VK_c, fabgl::VK_C, 2, 4}, {fabgl::VK_d, fabgl::VK_D, 2, 2},
+        {fabgl::VK_e, fabgl::VK_E, 1, 6}, {fabgl::VK_f, fabgl::VK_F, 2, 5},
+        {fabgl::VK_g, fabgl::VK_G, 3, 2}, {fabgl::VK_h, fabgl::VK_H, 3, 5},
+        {fabgl::VK_i, fabgl::VK_I, 4, 1}, {fabgl::VK_j, fabgl::VK_J, 4, 2},
+        {fabgl::VK_k, fabgl::VK_K, 4, 5}, {fabgl::VK_l, fabgl::VK_L, 5, 2},
+        {fabgl::VK_m, fabgl::VK_M, 4, 4}, {fabgl::VK_n, fabgl::VK_N, 4, 7},
+        {fabgl::VK_o, fabgl::VK_O, 4, 6}, {fabgl::VK_p, fabgl::VK_P, 5, 1},
+        {fabgl::VK_q, fabgl::VK_Q, 7, 6}, {fabgl::VK_r, fabgl::VK_R, 2, 1},
+        {fabgl::VK_s, fabgl::VK_S, 1, 5}, {fabgl::VK_t, fabgl::VK_T, 2, 6},
+        {fabgl::VK_u, fabgl::VK_U, 3, 6}, {fabgl::VK_v, fabgl::VK_V, 3, 7},
+        {fabgl::VK_w, fabgl::VK_W, 1, 1}, {fabgl::VK_x, fabgl::VK_X, 2, 7},
+        {fabgl::VK_y, fabgl::VK_Y, 3, 1}, {fabgl::VK_z, fabgl::VK_Z, 1, 4},
+    };
+    for (int i = 0; i < 26; ++i) {
+        if (kb->isVKDown(alphaKeys[i].lo) || kb->isVKDown(alphaKeys[i].hi)) {
+            matrix_press(alphaKeys[i].pa, alphaKeys[i].pb);
+        }
+    }
+
+    /* Unshifted digits 0..9 */
+    if (kb->isVKDown(fabgl::VK_1)) matrix_press(7, 0);
+    if (kb->isVKDown(fabgl::VK_2)) matrix_press(7, 3);
+    if (kb->isVKDown(fabgl::VK_3)) matrix_press(1, 0);
+    if (kb->isVKDown(fabgl::VK_4)) matrix_press(1, 3);
+    if (kb->isVKDown(fabgl::VK_5)) matrix_press(2, 0);
+    if (kb->isVKDown(fabgl::VK_6)) matrix_press(2, 3);
+    if (kb->isVKDown(fabgl::VK_7)) matrix_press(3, 0);
+    if (kb->isVKDown(fabgl::VK_8)) matrix_press(3, 3);
+    if (kb->isVKDown(fabgl::VK_9)) matrix_press(4, 0);
+    if (kb->isVKDown(fabgl::VK_0)) matrix_press(4, 3);
+
+    /* Symbols that are UNSHIFTED on C64 (must clear both LSHIFT and RSHIFT when pressed via Shift on IT/US) */
+    if (kb->isVKDown(fabgl::VK_PLUS) || kb->isVKDown(fabgl::VK_KP_PLUS))           matrix_press_unshifted(5, 0); // +
+    if (kb->isVKDown(fabgl::VK_MINUS) || kb->isVKDown(fabgl::VK_KP_MINUS))         matrix_press_unshifted(5, 3); // -
+    if (kb->isVKDown(fabgl::VK_ASTERISK) || kb->isVKDown(fabgl::VK_KP_MULTIPLY))   matrix_press_unshifted(6, 1); // * (Shift + + on IT)
+    if (kb->isVKDown(fabgl::VK_SLASH) || kb->isVKDown(fabgl::VK_KP_DIVIDE))        matrix_press_unshifted(6, 7); // / (Shift + 7 on IT)
+    if (kb->isVKDown(fabgl::VK_EQUALS))                                            matrix_press_unshifted(6, 5); // = (Shift + 0 on IT)
+    if (kb->isVKDown(fabgl::VK_POUND) || kb->isVKDown(fabgl::VK_GRAVE_u))          matrix_press_unshifted(6, 0); // £ (Shift + 3 / ù on IT)
+    if (kb->isVKDown(fabgl::VK_AT) || kb->isVKDown(fabgl::VK_GRAVE_o))             matrix_press_unshifted(5, 6); // @ (AltGr + ò / ò on IT)
+    if (kb->isVKDown(fabgl::VK_COLON))                                             matrix_press_unshifted(5, 5); // : (Shift + . on IT)
+    if (kb->isVKDown(fabgl::VK_SEMICOLON))                                         matrix_press_unshifted(6, 2); // ; (Shift + , on IT)
+    if (kb->isVKDown(fabgl::VK_COMMA))                                             matrix_press_unshifted(5, 7); // ,
+    if (kb->isVKDown(fabgl::VK_PERIOD) || kb->isVKDown(fabgl::VK_KP_PERIOD))       matrix_press_unshifted(5, 4); // .
+    if (kb->isVKDown(fabgl::VK_CARET) || kb->isVKDown(fabgl::VK_GRAVE_i))          matrix_press_unshifted(6, 6); // ↑ / ^ (ì or Shift+ì on IT)
+    if (kb->isVKDown(fabgl::VK_BACKSLASH) || kb->isVKDown(fabgl::VK_UNDERSCORE) ||
+        kb->isVKDown(fabgl::VK_GRAVEACCENT))                                       matrix_press_unshifted(7, 1); // ← (\ or Shift+- on IT)
+
+    /* Symbols that are SHIFTED on C64 (must force C64 LSHIFT even if unshifted/AltGr on IT keyboard) */
+    if (kb->isVKDown(fabgl::VK_EXCLAIM))                                           matrix_press_shifted(7, 0); // ! = Shift+1
+    if (kb->isVKDown(fabgl::VK_QUOTEDBL))                                          matrix_press_shifted(7, 3); // " = Shift+2
+    if (kb->isVKDown(fabgl::VK_HASH) || kb->isVKDown(fabgl::VK_GRAVE_a))           matrix_press_shifted(1, 0); // # = AltGr+à / à on IT
+    if (kb->isVKDown(fabgl::VK_DOLLAR))                                            matrix_press_shifted(1, 3); // $ = Shift+4
+    if (kb->isVKDown(fabgl::VK_PERCENT))                                           matrix_press_shifted(2, 0); // % = Shift+5
+    if (kb->isVKDown(fabgl::VK_AMPERSAND))                                         matrix_press_shifted(2, 3); // & = Shift+6
+    if (kb->isVKDown(fabgl::VK_QUOTE))                                             matrix_press_shifted(3, 0); // ' = unshifted ' on IT
+    if (kb->isVKDown(fabgl::VK_LEFTPAREN))                                         matrix_press_shifted(3, 3); // ( = Shift+8
+    if (kb->isVKDown(fabgl::VK_RIGHTPAREN))                                        matrix_press_shifted(4, 0); // ) = Shift+9
+    if (kb->isVKDown(fabgl::VK_QUESTION))                                          matrix_press_shifted(6, 7); // ? = Shift+' on IT
+    if (kb->isVKDown(fabgl::VK_LESS))                                              matrix_press_shifted(5, 7); // < = unshifted < on IT
+    if (kb->isVKDown(fabgl::VK_GREATER))                                           matrix_press_shifted(5, 4); // > = Shift+< on IT
+    if (kb->isVKDown(fabgl::VK_LEFTBRACKET) || kb->isVKDown(fabgl::VK_GRAVE_e) ||
+        kb->isVKDown(fabgl::VK_LEFTBRACE))                                         matrix_press_shifted(5, 5); // [ = AltGr+è / è on IT
+    if (kb->isVKDown(fabgl::VK_RIGHTBRACKET) || kb->isVKDown(fabgl::VK_ACUTE_e) ||
+        kb->isVKDown(fabgl::VK_RIGHTBRACE))                                        matrix_press_shifted(6, 2); // ] = AltGr++ / é on IT
+    if (kb->isVKDown(fabgl::VK_TILDE) || kb->isVKDown(fabgl::VK_VERTICALBAR))      matrix_press_shifted(6, 6); // π = AltGr+5 / Shift+\ on IT
+}
+
+static void handle_osd_input(fabgl::Keyboard * kb)
+{
+    if (!kb || !kb->isKeyboardAvailable()) {
+        return;
+    }
+
+    fabgl::VirtualKeyItem item;
+    bool needRedraw = false;
+
+    while (kb->virtualKeyAvailable() > 0) {
+        if (!kb->getNextVirtualKey(&item, 0)) {
+            break;
+        }
+        if (!item.down) {
+            continue;
+        }
+
+        switch (item.vk) {
+            case fabgl::VK_ESCAPE:
+                s_osdVisible = false;
+                kb->emptyVirtualKeyQueue();
+                return;
+
+            case fabgl::VK_UP:
+            case fabgl::VK_KP_UP:
+                if (s_selIndex > 0) {
+                    --s_selIndex;
+                    needRedraw = true;
+                }
+                break;
+
+            case fabgl::VK_DOWN:
+            case fabgl::VK_KP_DOWN:
+                if (s_selIndex + 1 < s_entryCount) {
+                    ++s_selIndex;
+                    needRedraw = true;
+                }
+                break;
+
+            case fabgl::VK_PAGEUP:
+            case fabgl::VK_LEFT:
+                if (s_selIndex > 0) {
+                    s_selIndex = (s_selIndex > 10) ? (s_selIndex - 10) : 0;
+                    needRedraw = true;
+                }
+                break;
+
+            case fabgl::VK_PAGEDOWN:
+            case fabgl::VK_RIGHT:
+                if (s_entryCount > 0 && s_selIndex + 1 < s_entryCount) {
+                    s_selIndex += 10;
+                    if (s_selIndex >= s_entryCount) {
+                        s_selIndex = s_entryCount - 1;
+                    }
+                    needRedraw = true;
+                }
+                break;
+
+            case fabgl::VK_F9:
+                s_useItalianLayout = !s_useItalianLayout;
+                kb->setLayout(s_useItalianLayout ? &fabgl::ItalianLayout : &fabgl::USLayout);
+                save_preferences();
+                snprintf(s_statusMsg, sizeof(s_statusMsg), "Layout tastiera: %s",
+                         s_useItalianLayout ? "Italiano (IT)" : "USA (US)");
+                needRedraw = true;
+                break;
+
+            case fabgl::VK_F10:
+                s_use60HzVga = !s_use60HzVga;
+                save_preferences();
+                apply_vga_mode_on_core1(s_use60HzVga);
+                snprintf(s_statusMsg, sizeof(s_statusMsg), "Video: %s",
+                         s_use60HzVga ? "320x240@60Hz (320x200)" : "320x200@75Hz");
+                needRedraw = true;
+                break;
+
+            case fabgl::VK_F11:
+                emu_SwapJoysticks(0);
+                needRedraw = true;
+                break;
+
+            case fabgl::VK_BACKSPACE:
+                if (s_inD64View) {
+                    scan_sd_directory();
+                    needRedraw = true;
+                } else if (strcmp(s_curDir, "/sdcard") != 0) {
+                    char * slash = strrchr(s_curDir, '/');
+                    if (slash && slash != s_curDir) {
+                        *slash = '\0';
+                    } else {
+                        snprintf(s_curDir, sizeof(s_curDir), "/sdcard");
+                    }
+                    scan_sd_directory();
+                    needRedraw = true;
+                }
+                break;
+
+            case fabgl::VK_RETURN:
+            case fabgl::VK_KP_ENTER:
+                if (s_entryCount <= 0 || s_selIndex < 0 || s_selIndex >= s_entryCount) {
+                    break;
+                }
+                {
+                    const BrowserEntry & sel = s_entries[s_selIndex];
+                    if (sel.kind == ENTRY_PARENT_DIR) {
+                        if (s_inD64View) {
+                            scan_sd_directory();
+                        } else {
+                            char * slash = strrchr(s_curDir, '/');
+                            if (slash && slash != s_curDir) {
+                                *slash = '\0';
+                            } else {
+                                snprintf(s_curDir, sizeof(s_curDir), "/sdcard");
+                            }
+                            scan_sd_directory();
+                        }
+                        needRedraw = true;
+                    } else if (sel.kind == ENTRY_DIR) {
+                        char nextDir[256];
+                        snprintf(nextDir, sizeof(nextDir), "%.188s/%.63s", s_curDir, sel.name);
+                        snprintf(s_curDir, sizeof(s_curDir), "%s", nextDir);
+                        scan_sd_directory();
+                        needRedraw = true;
+                    } else if (sel.kind == ENTRY_D64_FILE) {
+                        snprintf(s_mountedD64, sizeof(s_mountedD64), "%.188s/%.63s", s_curDir, sel.name);
+                        snprintf(s_selectedFile, sizeof(s_selectedFile), "%s", sel.name);
+                        s_inD64View = true;
+                        scan_d64_image(s_mountedD64);
+                        needRedraw = true;
+                    } else if (sel.kind == ENTRY_PRG_FILE) {
+                        char fullPath[384];
+                        snprintf(fullPath, sizeof(fullPath), "%.250s/%.63s", s_curDir, sel.name);
+                        snprintf(s_selectedFile, sizeof(s_selectedFile), "%s", sel.name);
+                        s_mountedD64[0] = '\0';
+                        if (stage_prg_from_file(fullPath)) {
+                            s_osdVisible = false;
+                            kb->emptyVirtualKeyQueue();
+                            return;
+                        }
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Errore caricamento PRG!");
+                        needRedraw = true;
+                    } else if (sel.kind == ENTRY_D64_PRG) {
+                        snprintf(s_selectedFile, sizeof(s_selectedFile), "%s", sel.name);
+                        if (stage_prg_from_d64(s_mountedD64, sel.d64Track, sel.d64Sector)) {
+                            s_osdVisible = false;
+                            kb->emptyVirtualKeyQueue();
+                            return;
+                        }
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Errore lettura traccia D64!");
+                        needRedraw = true;
+                    }
+                }
+                break;
+
+            default:
+                break;
+        }
+    }
+
+    if (needRedraw) {
+        render_osd_menu();
+    }
+}
+
+/* =========================================================================
+ * Scanline Nibble-Packing Helper (320 indices -> 160 bytes in internal SRAM)
+ * ========================================================================= */
+static inline void pack_line_to_sram(int line, const uint8_t * src)
+{
+    if (line < 0 || line >= C64_VGA_HEIGHT || !s_packedScanlines || !src) {
+        return;
+    }
+    uint16_t * dst16 = reinterpret_cast<uint16_t *>(s_packedScanlines + line * C64_PACKED_STRIDE);
+    if ((reinterpret_cast<uintptr_t>(src) & 3u) == 0) {
+        const uint32_t * src32 = reinterpret_cast<const uint32_t *>(src);
+        for (int i = 0; i < (C64_VGA_WIDTH / 4); ++i) {
+            const uint32_t idx4 = src32[i];
+            const uint32_t b0   = (idx4 & 0x0Fu) | ((idx4 >> 4) & 0xF0u);
+            const uint32_t b1   = ((idx4 >> 16) & 0x0Fu) | ((idx4 >> 20) & 0xF0u);
+            dst16[i]            = (uint16_t)(b0 | (b1 << 8));
+        }
+    } else {
+        uint8_t * dst8 = reinterpret_cast<uint8_t *>(dst16);
+        for (int x = 0, j = 0; x < C64_VGA_WIDTH; x += 2, ++j) {
+            dst8[j] = (uint8_t)((src[x] & 0x0Fu) | ((src[x + 1] & 0x0Fu) << 4));
+        }
+    }
+}
+
+/* =========================================================================
+ * Public C/C++ Bridge API Implementation
+ * ========================================================================= */
+extern "C" {
+
+void c64_bridge_init(void)
+{
+    ESP_LOGI(TAG, "Initializing C64 FabGL2 hardware bridge (TTGO VGA32)...");
+
+    load_preferences();
+    memcpy(s_paletteRGB222, s_defaultC64RGB222, sizeof(s_paletteRGB222));
+    memcpy(s_osdFont, fabgl::FONT_8x8.data, sizeof(s_osdFont));
+
+    /* Allocate 32,000-byte 4-bit nibble scanline index buffer in internal SRAM
+     * (avoids both a 64 KB DRAM RGB222 framebuffer AND any PSRAM stall inside ISR!) */
+    if (!s_packedScanlines) {
+        s_packedScanlines = static_cast<uint8_t *>(
+            heap_caps_malloc(C64_VGA_HEIGHT * C64_PACKED_STRIDE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+        );
+    }
+    if (!s_packedScanlines) {
+        ESP_LOGE(TAG, "Internal SRAM alloc failed for packed scanlines, falling back to SPIRAM");
+        s_packedScanlines = static_cast<uint8_t *>(
+            heap_caps_malloc(C64_VGA_HEIGHT * C64_PACKED_STRIDE, MALLOC_CAP_8BIT)
+        );
+    }
+    c64_bridge_clear_screen(6); // C64 Blue
+
+    /* 1. Video: fabgl::VGADirectController @ 320x200 (ISR pinned exclusively to Core 1) */
+    s_vgaController.begin();
+    s_vgaController.setScanlinesPerCallBack(SCANLINES_PER_CB);
+    s_vgaController.setDrawScanlineCallback(drawScanlineISR, nullptr);
+    apply_vga_mode_on_core1(s_use60HzVga);
+
+    /* 2. Input: fabgl::PS2Controller (Port 0 Keyboard GPIO 33/32, Port 1 Mouse GPIO 26/27) */
+    s_ps2Controller.begin(fabgl::PS2Preset::KeyboardPort0_MousePort1, fabgl::KbdMode::CreateVirtualKeysQueue);
+    if (s_ps2Controller.keyboard()) {
+        s_ps2Controller.keyboard()->setLayout(s_useItalianLayout ? &fabgl::ItalianLayout : &fabgl::USLayout);
+    }
+
+    /* 3. Storage: MicroSD FAT32 on /sdcard (MOSI=12, MISO=2, CLK=14, CS=13) — SPI2 ISR on Core 0 */
+    mount_sdcard();
+
+    /* 4. Audio: DAC Continuous mono ONLY on GPIO 25 (DAC_CHANNEL_MASK_CH0) @ 22050 Hz — I2S0 ISR on Core 0 */
+    c64_bridge_audio_init(C64_AUDIO_SAMPLERATE);
+
+    ESP_LOGI(TAG, "Bridge ready: VGA %s (Core 1 ISR isolated), PS/2=%s, SD=%s, DAC=GPIO25@22050Hz",
+             s_use60HzVga ? "320x240@60Hz(320x200)" : "320x200@75Hz",
+             s_useItalianLayout ? "IT" : "US",
+             s_sdMounted ? "mounted" : "not present");
+}
+
+bool c64_bridge_sd_mounted(void)
+{
+    return s_sdMounted;
+}
+
+const char * c64_bridge_roms_dir(void)
+{
+    return s_romsDir;
+}
+
+uint8_t * c64_bridge_line_buffer(int line)
+{
+    (void)line;
+    return s_vicScratchLine;
+}
+
+void c64_bridge_commit_line(int line)
+{
+    pack_line_to_sram(line, s_vicScratchLine);
+}
+
+void c64_bridge_draw_line(int line, const uint8_t * buf, int width)
+{
+    if (line < 0 || line >= C64_VGA_HEIGHT || !buf) {
+        return;
+    }
+    if (buf == s_vicScratchLine && width >= C64_VGA_WIDTH) {
+        pack_line_to_sram(line, s_vicScratchLine);
+        return;
+    }
+    const int copyW = (width < C64_VGA_WIDTH) ? width : C64_VGA_WIDTH;
+    memcpy(s_vicScratchLine, buf, (size_t)copyW);
+    if (copyW < C64_VGA_WIDTH) {
+        memset(s_vicScratchLine + copyW, 0, (size_t)(C64_VGA_WIDTH - copyW));
+    }
+    pack_line_to_sram(line, s_vicScratchLine);
+}
+
+void c64_bridge_set_palette(int index, uint8_t r, uint8_t g, uint8_t b)
+{
+    if (index >= 0 && index < 16) {
+        s_paletteRGB222[index][0] = (uint8_t)(r >> 6);
+        s_paletteRGB222[index][1] = (uint8_t)(g >> 6);
+        s_paletteRGB222[index][2] = (uint8_t)(b >> 6);
+        rebuild_palette_luts();
+    }
+}
+
+void c64_bridge_clear_screen(uint8_t color_index)
+{
+    const uint8_t nib    = (uint8_t)(color_index & 0x0F);
+    const uint8_t packed = (uint8_t)(nib | (nib << 4));
+    if (s_packedScanlines) {
+        memset(s_packedScanlines, packed, C64_VGA_HEIGHT * C64_PACKED_STRIDE);
+    }
+    memset(s_vicScratchLine, nib, sizeof(s_vicScratchLine));
+}
+
+void c64_bridge_pace_frame(void)
+{
+    static int64_t s_nextFrameUs = 0;
+    constexpr int64_t PAL_FRAME_US = 19950; // 50.125 Hz PAL C64
+
+    const int64_t now = esp_timer_get_time();
+    if (s_nextFrameUs == 0 || (now - s_nextFrameUs) > 100000) {
+        s_nextFrameUs = now + PAL_FRAME_US;
+        return;
+    }
+    const int64_t remainUs = s_nextFrameUs - now;
+    if (remainUs > 1500) {
+        vTaskDelay(pdMS_TO_TICKS((uint32_t)(remainUs / 1000)));
+    }
+    s_nextFrameUs += PAL_FRAME_US;
+}
+
+void c64_bridge_set_menu_open(bool open)
+{
+    if (open == s_osdVisible) {
+        return;
+    }
+    fabgl::Keyboard * kb = fabgl::PS2Controller::keyboard();
+    if (kb) {
+        kb->emptyVirtualKeyQueue();
+    }
+    if (open) {
+        memset(s_kbdMatrixPAtoPB, 0, sizeof(s_kbdMatrixPAtoPB));
+        s_joyMask = 0;
+        if (s_inD64View && s_mountedD64[0] != '\0') {
+            scan_d64_image(s_mountedD64);
+        } else {
+            scan_sd_directory();
+        }
+        render_osd_menu();
+        s_osdVisible = true;
+    } else {
+        s_osdVisible = false;
+    }
+}
+
+bool c64_bridge_menu_is_open(void)
+{
+    return s_osdVisible;
+}
+
+void c64_bridge_poll_input(void)
+{
+    fabgl::Keyboard * kb = fabgl::PS2Controller::keyboard();
+    if (!kb || !kb->isKeyboardAvailable()) {
+        return;
+    }
+
+    /* F12 edge detection -> toggle .prg / .d64 OSD file menu */
+    const bool f12Down = kb->isVKDown(fabgl::VK_F12);
+    if (f12Down && !s_prevF12Down) {
+        s_prevF12Down = true;
+        c64_bridge_set_menu_open(!s_osdVisible);
+        return;
+    }
+    s_prevF12Down = f12Down;
+
+    if (s_osdVisible) {
+        handle_osd_input(kb);
+        return;
+    }
+
+    /* Drain VK queue while in emulator mode so it never fills up */
+    while (kb->virtualKeyAvailable() > 0) {
+        fabgl::VirtualKeyItem dummy;
+        if (!kb->getNextVirtualKey(&dummy, 0)) {
+            break;
+        }
+    }
+
+    /* F11 -> Swap Joysticks Port 1 / Port 2 */
+    const bool f11Down = kb->isVKDown(fabgl::VK_F11);
+    if (f11Down && !s_prevF11Down) {
+        emu_SwapJoysticks(0);
+    }
+    s_prevF11Down = f11Down;
+
+    /* PageUp -> C64 RESTORE (NMI) */
+    const bool pgUpDown = kb->isVKDown(fabgl::VK_PAGEUP);
+    if (pgUpDown && !s_prevPgUpDown) {
+        s_restoreNmiPending = true;
+    }
+    s_prevPgUpDown = pgUpDown;
+
+    /* Ctrl + Alt + Delete -> Cold Reset C64 (edge-triggered) */
+    const bool ctrlAltDel = (kb->isVKDown(fabgl::VK_LCTRL) || kb->isVKDown(fabgl::VK_RCTRL)) &&
+                            (kb->isVKDown(fabgl::VK_LALT)  || kb->isVKDown(fabgl::VK_RALT)) &&
+                            kb->isVKDown(fabgl::VK_DELETE);
+    if (ctrlAltDel && !s_prevCtrlAltDel) {
+        s_prevCtrlAltDel   = true;
+        s_coldResetPending = true;
+        return;
+    }
+    s_prevCtrlAltDel = ctrlAltDel;
+
+    update_c64_keyboard_and_joy(kb);
+}
+
+uint16_t c64_bridge_read_joystick_mask(void)
+{
+    return s_joyMask;
+}
+
+const uint8_t * c64_bridge_get_kbd_matrix_pa_to_pb(void)
+{
+    return s_kbdMatrixPAtoPB;
+}
+
+bool c64_bridge_consume_restore_nmi(void)
+{
+    if (s_restoreNmiPending) {
+        s_restoreNmiPending = false;
+        return true;
+    }
+    return false;
+}
+
+bool c64_bridge_consume_cold_reset(void)
+{
+    if (s_coldResetPending) {
+        s_coldResetPending = false;
+        return true;
+    }
+    return false;
+}
+
+const char * c64_bridge_selected_file(void)
+{
+    return s_selectedFile;
+}
+
+void c64_bridge_check_autoload(uint8_t * ram64k)
+{
+    if (!s_hasPendingPrg || !ram64k) {
+        return;
+    }
+    if (s_bootWaitFrames > 0) {
+        --s_bootWaitFrames;
+        return;
+    }
+    /* Wait until the Kernal/BASIC cold start has completely finished: the banner init ends with an
+     * implicit NEW (which would wipe the PRG), so inject only once "READY." is on screen ($0400..$07E7).
+     * Screen codes: R=18 E=5 A=1 D=4 Y=25 .=46 */
+    static const uint8_t ready[6] = {18, 5, 1, 4, 25, 46};
+    bool isReady = false;
+    for (int i = 0x0400; i <= 0x07E7 - 6 && !isReady; ++i) {
+        isReady = (memcmp(&ram64k[i], ready, sizeof(ready)) == 0);
+    }
+    if (!isReady || ram64k[0x2B] != 0x01 || ram64k[0x2C] != 0x08) {
+        return;
+    }
+
+    const uint16_t startAddr = s_pendingPrgLoadAddr;
+    const uint32_t maxCopy   = 65536u - (uint32_t)startAddr;
+    const uint32_t copyLen   = (s_pendingPrgLen <= maxCopy) ? s_pendingPrgLen : maxCopy;
+
+    memcpy(&ram64k[startAddr], s_pendingPrgData, copyLen);
+    const uint16_t endAddr = (uint16_t)(startAddr + copyLen);
+
+    /* Update BASIC VARTAB ($2D/$2E), ARYTAB ($2F/$30), STREND ($31/$32), Kernal EAL ($AE/$AF) */
+    ram64k[0x2D] = ram64k[0x2F] = ram64k[0x31] = ram64k[0xAE] = (uint8_t)(endAddr & 0xFF);
+    ram64k[0x2E] = ram64k[0x30] = ram64k[0x32] = ram64k[0xAF] = (uint8_t)((endAddr >> 8) & 0xFF);
+
+    /* Push "RUN\r" into C64 Kernal keyboard buffer ($0277..$027A, count at $C6) */
+    ram64k[0x0277] = 'R';
+    ram64k[0x0278] = 'U';
+    ram64k[0x0279] = 'N';
+    ram64k[0x027A] = 13;
+    ram64k[0x00C6] = 4;
+
+    s_hasPendingPrg = false;
+    ESP_LOGI(TAG, "Injected PRG at $%04X..$%04X and queued RUN", startAddr, endAddr);
+}
+
+int c64_bridge_kernal_load(const char * req_name, uint8_t req_len, uint8_t * ram64k, uint16_t * out_end_addr)
+{
+    if (!ram64k || !out_end_addr) {
+        return 0;
+    }
+
+    char cleanName[64] = {0};
+    const int copyLen = (req_len < sizeof(cleanName) - 1) ? req_len : (int)(sizeof(cleanName) - 1);
+    for (int i = 0; i < copyLen && req_name; ++i) {
+        cleanName[i] = req_name[i];
+    }
+    cleanName[copyLen] = '\0';
+
+    /* 1. If a .d64 image is currently mounted, search it first (supports "*" and named PRGs) */
+    if (s_mountedD64[0] != '\0') {
+        FILE * df = fopen(s_mountedD64, "rb");
+        if (df) {
+            uint8_t t = 18, s = 1, secBuf[256];
+            uint8_t foundT = 0, foundS = 0;
+            const bool wildcard = (cleanName[0] == '\0' || cleanName[0] == '*');
+
+            for (int guard = 0; t != 0 && guard < 32 && foundT == 0; ++guard) {
+                long ofs = d64_track_sector_offset(t, s);
+                if (ofs < 0 || fseek(df, ofs, SEEK_SET) != 0 || fread(secBuf, 1, 256, df) != 256) {
+                    break;
+                }
+                for (int i = 0; i < 8; ++i) {
+                    const uint8_t * ent = &secBuf[i * 32];
+                    if ((ent[2] & 0x07) != 0x02 || ent[3] == 0) {
+                        continue;
+                    }
+                    if (wildcard) {
+                        foundT = ent[3];
+                        foundS = ent[4];
+                        break;
+                    }
+                    bool match = true;
+                    for (int c = 0; c < 16; ++c) {
+                        const uint8_t dch = ent[5 + c];
+                        const uint8_t rch = (uint8_t)cleanName[c];
+                        if (rch == '*') break;
+                        if (rch == '\0') {
+                            if (dch != 0xA0 && dch != 0x00) match = false;
+                            break;
+                        }
+                        if (toupper(dch) != toupper(rch)) {
+                            match = false;
+                            break;
+                        }
+                    }
+                    if (match) {
+                        foundT = ent[3];
+                        foundS = ent[4];
+                        break;
+                    }
+                }
+                t = secBuf[0];
+                s = secBuf[1];
+            }
+            fclose(df);
+
+            if (foundT != 0) {
+                uint16_t loadAddr = 0;
+                uint32_t dataLen  = 0;
+                if (extract_d64_chain(s_mountedD64, foundT, foundS, &loadAddr, s_pendingPrgData, sizeof(s_pendingPrgData), &dataLen)) {
+                    const uint32_t maxCopy = 65536u - (uint32_t)loadAddr;
+                    const uint32_t n       = (dataLen <= maxCopy) ? dataLen : maxCopy;
+                    memcpy(&ram64k[loadAddr], s_pendingPrgData, n);
+                    *out_end_addr = (uint16_t)(loadAddr + n);
+                    return 1;
+                }
+            }
+        }
+    }
+
+    /* 2. Fallback: load standalone .prg from current SD folder */
+    if (!s_sdMounted) {
+        return 0;
+    }
+    const char * target = (cleanName[0] != '\0' && strcmp(cleanName, "*") != 0) ? cleanName : s_selectedFile;
+    if (!target || target[0] == '\0') {
+        return 0;
+    }
+
+    char tryPath[384];
+    snprintf(tryPath, sizeof(tryPath), "%.250s/%.63s", s_curDir, target);
+    FILE * f = fopen(tryPath, "rb");
+    if (!f && !has_ext_ci(target, ".prg")) {
+        snprintf(tryPath, sizeof(tryPath), "%.250s/%.63s.prg", s_curDir, target);
+        f = fopen(tryPath, "rb");
+    }
+    if (!f && !has_ext_ci(target, ".PRG")) {
+        snprintf(tryPath, sizeof(tryPath), "%.250s/%.63s.PRG", s_curDir, target);
+        f = fopen(tryPath, "rb");
+    }
+    if (!f) {
+        return 0;
+    }
+
+    uint8_t hdr[2];
+    if (fread(hdr, 1, 2, f) != 2) {
+        fclose(f);
+        return 0;
+    }
+    const uint16_t addr    = (uint16_t)(hdr[0] | (hdr[1] << 8));
+    const size_t   maxRead = 65536u - (size_t)addr;
+    const size_t   nRead   = fread(&ram64k[addr], 1, maxRead, f);
+    fclose(f);
+    if (nRead == 0) {
+        return 0;
+    }
+    *out_end_addr = (uint16_t)(addr + nRead);
+    return 1;
+}
+
+/* =========================================================================
+ * DAC Continuous Audio on GPIO 25 ONLY (DAC_CHANNEL_MASK_CH0 @ 22050 Hz)
+ * NEVER touch GPIO 26 (PS/2 Mouse CLK on TTGO VGA32)!
+ * ========================================================================= */
+bool c64_bridge_audio_init(uint32_t sample_rate_hz)
+{
+    if (s_dacStarted && s_dacHandle != nullptr) {
+        return true;
+    }
+
+    dac_continuous_config_t cont_cfg = {};
+    cont_cfg.chan_mask = DAC_CHANNEL_MASK_CH0;      // Exclusively GPIO 25!
+    cont_cfg.desc_num  = 6;
+    cont_cfg.buf_size  = 512;
+    cont_cfg.freq_hz   = sample_rate_hz ? sample_rate_hz : C64_AUDIO_SAMPLERATE;
+    cont_cfg.offset    = 0;
+    cont_cfg.clk_src   = DAC_DIGI_CLK_SRC_DEFAULT;  // Keep APLL untouched for FabGL2 VGA!
+    cont_cfg.chan_mode = DAC_CHANNEL_MODE_SIMUL;
+
+    esp_err_t err = dac_continuous_new_channels(&cont_cfg, &s_dacHandle);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "dac_continuous_new_channels failed: %s", esp_err_to_name(err));
+        s_dacHandle = nullptr;
+        return false;
+    }
+
+    err = dac_continuous_enable(s_dacHandle);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "dac_continuous_enable failed: %s", esp_err_to_name(err));
+        dac_continuous_del_channels(s_dacHandle);
+        s_dacHandle = nullptr;
+        return false;
+    }
+
+    s_dacStarted = true;
+    c64_bridge_audio_silence(512);
+    return true;
+}
+
+void c64_bridge_audio_submit_s16(const int16_t * samples, size_t count)
+{
+    if (!s_dacStarted || !s_dacHandle || !samples || count == 0) {
+        vTaskDelay(pdMS_TO_TICKS(15));
+        return;
+    }
+
+    if (s_osdVisible) {
+        c64_bridge_audio_silence(count);
+        return;
+    }
+
+    size_t offset = 0;
+    while (offset < count) {
+        size_t chunk = count - offset;
+        if (chunk > sizeof(s_dacConvBuf)) {
+            chunk = sizeof(s_dacConvBuf);
+        }
+        for (size_t i = 0; i < chunk; ++i) {
+            const int32_t s = samples[offset + i];
+            s_dacConvBuf[i] = (uint8_t)((s + 32768) >> 8);
+        }
+        size_t bytesLoaded = 0;
+        dac_continuous_write(s_dacHandle, s_dacConvBuf, chunk, &bytesLoaded, pdMS_TO_TICKS(50));
+        offset += chunk;
+    }
+}
+
+void c64_bridge_audio_silence(size_t count)
+{
+    if (!s_dacStarted || !s_dacHandle || count == 0) {
+        vTaskDelay(pdMS_TO_TICKS(15));
+        return;
+    }
+    if (count > sizeof(s_dacConvBuf)) {
+        count = sizeof(s_dacConvBuf);
+    }
+    memset(s_dacConvBuf, 128, count);
+    size_t bytesLoaded = 0;
+    dac_continuous_write(s_dacHandle, s_dacConvBuf, count, &bytesLoaded, pdMS_TO_TICKS(20));
+    if (s_osdVisible) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
+void c64_bridge_audio_stop(void)
+{
+    if (s_dacHandle) {
+        if (s_dacStarted) {
+            dac_continuous_disable(s_dacHandle);
+            s_dacStarted = false;
+        }
+        dac_continuous_del_channels(s_dacHandle);
+        s_dacHandle = nullptr;
+    }
+}
+
+} // extern "C"
