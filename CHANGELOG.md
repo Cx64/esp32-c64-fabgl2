@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and firmware versioning is tracked in [`version.txt`](version.txt).
 
+## [0.6] - 2026-11-28
+
+### Added
+- Thread-safe PSRAM disk image cache (`s_diskCacheData`, mutex-protected, up to 1 MB) for the currently mounted `.d64` (~175 KB) or `.d81` (~800 KB) image: loads the image once sequentially in 16 KB chunks on mount and serves all subsequent directory scans, PRG autoloads, Kernal `LOAD`s, IEC file opens, `LOAD"$",8`, and `U1`/`B-R` sector reads directly from PSRAM via `memcpy`, with automatic cleanup on image switch or standalone `.prg` load and automatic SD fallback (hardware-verified near-instant multi-file loading on *Turrican II* `.d81`).
+
+### Changed
+- Updated `README.md` and `GEMINI.md` to document the PSRAM disk image cache.
+
 ## [0.5] - 2026-11-28
 
 ### Added

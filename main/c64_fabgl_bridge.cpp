@@ -110,6 +110,13 @@ static char           s_curDir[256]  = "/sdcard";
 static char           s_mountedD64[256] = "";
 static char           s_selectedFile[128] = "";
 
+/* PSRAM Disk Image Cache for mounted .d64 / .d81 images */
+static constexpr uint32_t MAX_DISK_CACHE_BYTES = 1024u * 1024u;
+static SemaphoreHandle_t  s_diskCacheMutex     = nullptr;
+static uint8_t *          s_diskCacheData      = nullptr;
+static uint32_t           s_diskCacheSize      = 0;
+static char               s_diskCachePath[256] = "";
+
 enum EntryKind : uint8_t {
     ENTRY_PARENT_DIR = 0,
     ENTRY_DIR        = 1,
@@ -469,7 +476,141 @@ static long disk_track_sector_offset(bool isD81, uint8_t track, uint8_t sector)
     return total_sectors * 256L;
 }
 
-static void disk_dir_start(FILE * f, bool isD81, uint8_t * outT, uint8_t * outS)
+static void disk_cache_clear(void)
+{
+    if (s_diskCacheMutex) {
+        xSemaphoreTake(s_diskCacheMutex, portMAX_DELAY);
+    }
+    if (s_diskCacheData) {
+        free(s_diskCacheData);
+        s_diskCacheData = nullptr;
+    }
+    s_diskCacheSize    = 0;
+    s_diskCachePath[0] = '\0';
+    if (s_diskCacheMutex) {
+        xSemaphoreGive(s_diskCacheMutex);
+    }
+}
+
+static bool disk_cache_ensure(const char * path)
+{
+    if (!path || path[0] == '\0') {
+        return false;
+    }
+
+    if (s_diskCacheMutex) {
+        xSemaphoreTake(s_diskCacheMutex, portMAX_DELAY);
+    }
+    const bool hit = (s_diskCacheData != nullptr && strcmp(s_diskCachePath, path) == 0);
+    if (s_diskCacheMutex) {
+        xSemaphoreGive(s_diskCacheMutex);
+    }
+    if (hit) {
+        return true;
+    }
+
+    FILE * f = fopen(path, "rb");
+    if (!f) {
+        return false;
+    }
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return false;
+    }
+    const long fsz = ftell(f);
+    if (fsz <= 0 || (uint32_t)fsz > MAX_DISK_CACHE_BYTES || fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return false;
+    }
+
+    /* Free previous cached image first so two full .d81 buffers never coexist */
+    disk_cache_clear();
+
+    uint8_t * buf = static_cast<uint8_t *>(
+        heap_caps_malloc((size_t)fsz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+    );
+    if (!buf) {
+        fclose(f);
+        return false;
+    }
+
+    const int64_t t0 = esp_timer_get_time();
+    size_t totalRead = 0;
+    while (totalRead < (size_t)fsz) {
+        size_t chunk = (size_t)fsz - totalRead;
+        if (chunk > 16384u) {
+            chunk = 16384u;
+        }
+        const size_t n = fread(buf + totalRead, 1, chunk, f);
+        if (n == 0) {
+            break;
+        }
+        totalRead += n;
+    }
+    fclose(f);
+
+    if (totalRead != (size_t)fsz) {
+        free(buf);
+        return false;
+    }
+
+    if (s_diskCacheMutex) {
+        xSemaphoreTake(s_diskCacheMutex, portMAX_DELAY);
+    }
+    if (s_diskCacheData) {
+        free(s_diskCacheData);
+    }
+    s_diskCacheData = buf;
+    s_diskCacheSize = (uint32_t)fsz;
+    snprintf(s_diskCachePath, sizeof(s_diskCachePath), "%s", path);
+    if (s_diskCacheMutex) {
+        xSemaphoreGive(s_diskCacheMutex);
+    }
+
+    ESP_LOGI(TAG, "Cached %s in PSRAM: %u bytes in %u ms",
+             disk_is_d81(path) ? "D81" : "D64",
+             (unsigned)fsz,
+             (unsigned)((esp_timer_get_time() - t0) / 1000));
+    return true;
+}
+
+static bool disk_read_sector(const char * path, bool isD81, uint8_t track, uint8_t sector, uint8_t out256[256])
+{
+    if (!path || path[0] == '\0') {
+        return false;
+    }
+    const long ofs = disk_track_sector_offset(isD81, track, sector);
+    if (ofs < 0) {
+        return false;
+    }
+
+    disk_cache_ensure(path);
+
+    bool ok = false;
+    if (s_diskCacheMutex) {
+        xSemaphoreTake(s_diskCacheMutex, portMAX_DELAY);
+    }
+    if (s_diskCacheData && strcmp(s_diskCachePath, path) == 0 && ((uint32_t)ofs + 256u) <= s_diskCacheSize) {
+        memcpy(out256, s_diskCacheData + (uint32_t)ofs, 256);
+        ok = true;
+    }
+    if (s_diskCacheMutex) {
+        xSemaphoreGive(s_diskCacheMutex);
+    }
+    if (ok) {
+        return true;
+    }
+
+    FILE * f = fopen(path, "rb");
+    if (!f) {
+        return false;
+    }
+    ok = (fseek(f, ofs, SEEK_SET) == 0 && fread(out256, 1, 256, f) == 256);
+    fclose(f);
+    return ok;
+}
+
+static void disk_dir_start(const char * path, bool isD81, uint8_t * outT, uint8_t * outS)
 {
     if (!isD81) {
         *outT = 18;
@@ -478,12 +619,8 @@ static void disk_dir_start(FILE * f, bool isD81, uint8_t * outT, uint8_t * outS)
     }
     *outT = 40;
     *outS = 3;
-    if (!f) {
-        return;
-    }
-    uint8_t hdr[2];
-    const long ofs = disk_track_sector_offset(true, 40, 0);
-    if (ofs >= 0 && fseek(f, ofs, SEEK_SET) == 0 && fread(hdr, 1, 2, f) == 2) {
+    uint8_t hdr[256];
+    if (disk_read_sector(path, true, 40, 0, hdr)) {
         if (hdr[0] >= 1 && hdr[0] <= 80 && hdr[1] < 40) {
             *outT = hdr[0];
             *outS = hdr[1];
@@ -521,22 +658,24 @@ static void scan_d64_image(const char * d64path)
     up.d64Sector = 0;
     up.blocks = 0;
 
-    FILE * f = fopen(d64path, "rb");
-    if (!f) {
-        snprintf(s_statusMsg, sizeof(s_statusMsg), "Error opening %s", diskTag);
-        return;
+    if (!disk_cache_ensure(d64path)) {
+        FILE * probe = fopen(d64path, "rb");
+        if (!probe) {
+            snprintf(s_statusMsg, sizeof(s_statusMsg), "Error opening %s", diskTag);
+            return;
+        }
+        fclose(probe);
     }
 
     uint8_t track  = 0;
     uint8_t sector = 0;
-    disk_dir_start(f, isD81, &track, &sector);
+    disk_dir_start(d64path, isD81, &track, &sector);
     uint8_t secBuf[256];
     int     guard  = 0;
 
     while (track != 0 && guard < 64 && s_entryCount < MAX_BROWSER_ENTRIES) {
         ++guard;
-        long ofs = disk_track_sector_offset(isD81, track, sector);
-        if (ofs < 0 || fseek(f, ofs, SEEK_SET) != 0 || fread(secBuf, 1, 256, f) != 256) {
+        if (!disk_read_sector(d64path, isD81, track, sector, secBuf)) {
             break;
         }
         const uint8_t nextTrack  = secBuf[0];
@@ -576,7 +715,6 @@ static void scan_d64_image(const char * d64path)
         sector = nextSector;
     }
 
-    fclose(f);
     const unsigned prgCount = (s_entryCount > 0) ? (unsigned)(s_entryCount - 1) : 0u;
     snprintf(s_statusMsg, sizeof(s_statusMsg), "%s (%u PRG) | ENTER: Run", diskTag, prgCount);
 }
@@ -754,8 +892,7 @@ static bool stage_prg_from_file(const char * filepath)
 static bool extract_d64_chain(const char * d64path, uint8_t track, uint8_t sector,
                               uint16_t * outLoadAddr, uint8_t * dstBuf, uint32_t maxLen, uint32_t * outLen)
 {
-    FILE * f = fopen(d64path, "rb");
-    if (!f) {
+    if (!d64path || d64path[0] == '\0') {
         return false;
     }
 
@@ -768,9 +905,7 @@ static bool extract_d64_chain(const char * d64path, uint8_t track, uint8_t secto
 
     while (track != 0 && guard < 1024) {
         ++guard;
-        long ofs = disk_track_sector_offset(isD81, track, sector);
-        if (ofs < 0 || fseek(f, ofs, SEEK_SET) != 0 || fread(secBuf, 1, 256, f) != 256) {
-            fclose(f);
+        if (!disk_read_sector(d64path, isD81, track, sector, secBuf)) {
             return false;
         }
         const uint8_t nextT = secBuf[0];
@@ -780,7 +915,6 @@ static bool extract_d64_chain(const char * d64path, uint8_t track, uint8_t secto
 
         if (firstSector) {
             if (validEnd < 3) {
-                fclose(f);
                 return false;
             }
             loadAddr    = (uint16_t)(secBuf[2] | (secBuf[3] << 8));
@@ -797,7 +931,6 @@ static bool extract_d64_chain(const char * d64path, uint8_t track, uint8_t secto
         sector = nextS;
     }
 
-    fclose(f);
     if (firstSector || written == 0) {
         return false;
     }
@@ -1136,6 +1269,7 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                         snprintf(fullPath, sizeof(fullPath), "%.250s/%.63s", s_curDir, sel.name);
                         snprintf(s_selectedFile, sizeof(s_selectedFile), "%s", sel.name);
                         s_mountedD64[0] = '\0';
+                        disk_cache_clear();
                         if (stage_prg_from_file(fullPath)) {
                             s_osdVisible = false;
                             kb->emptyVirtualKeyQueue();
@@ -1200,6 +1334,9 @@ void c64_bridge_init(void)
 {
     ESP_LOGI(TAG, "Initializing C64 FabGL2 hardware bridge (TTGO VGA32)...");
 
+    if (!s_diskCacheMutex) {
+        s_diskCacheMutex = xSemaphoreCreateMutex();
+    }
     load_preferences();
     memcpy(s_paletteRGB222, s_defaultC64RGB222, sizeof(s_paletteRGB222));
     memcpy(s_osdFont, fabgl::FONT_8x8.data, sizeof(s_osdFont));
@@ -1616,20 +1753,14 @@ static bool find_d64_entry(const char * d64path, const char * cleanName,
     parse_cbm_load_spec(cleanName ? cleanName : "", &pat, &wantedType);
     const bool wildcard = (pat[0] == '\0' || strcmp(pat, "*") == 0);
 
-    FILE * df = fopen(d64path, "rb");
-    if (!df) {
-        return false;
-    }
-
     const bool isD81 = disk_is_d81(d64path);
     uint8_t t = 0, s = 0, secBuf[256];
-    disk_dir_start(df, isD81, &t, &s);
+    disk_dir_start(d64path, isD81, &t, &s);
     uint8_t foundT = 0, foundS = 0, foundType = 0;
     uint8_t fbT = 0, fbS = 0, fbType = 0;
 
     for (int guard = 0; t != 0 && guard < 64 && foundT == 0; ++guard) {
-        long ofs = disk_track_sector_offset(isD81, t, s);
-        if (ofs < 0 || fseek(df, ofs, SEEK_SET) != 0 || fread(secBuf, 1, 256, df) != 256) {
+        if (!disk_read_sector(d64path, isD81, t, s, secBuf)) {
             break;
         }
         for (int i = 0; i < 8; ++i) {
@@ -1660,7 +1791,6 @@ static bool find_d64_entry(const char * d64path, const char * cleanName,
         t = secBuf[0];
         s = secBuf[1];
     }
-    fclose(df);
 
     if (foundT == 0 && fbT != 0) {
         foundT    = fbT;
@@ -1846,8 +1976,7 @@ static void iec_sanitize_log(const char * in, uint8_t len, char * out, size_t ou
 static bool extract_d64_chain_raw(const char * d64path, uint8_t track, uint8_t sector,
                                   uint8_t ** outBuf, uint32_t * outLen)
 {
-    FILE * f = fopen(d64path, "rb");
-    if (!f) {
+    if (!d64path || d64path[0] == '\0') {
         return false;
     }
 
@@ -1856,7 +1985,6 @@ static bool extract_d64_chain_raw(const char * d64path, uint8_t track, uint8_t s
     uint32_t cap = 4096;
     uint8_t * buf = iec_alloc(cap);
     if (!buf) {
-        fclose(f);
         return false;
     }
 
@@ -1867,8 +1995,7 @@ static bool extract_d64_chain_raw(const char * d64path, uint8_t track, uint8_t s
 
     while (track != 0 && guard < 3200) {
         ++guard;
-        long ofs = disk_track_sector_offset(isD81, track, sector);
-        if (ofs < 0 || fseek(f, ofs, SEEK_SET) != 0 || fread(secBuf, 1, 256, f) != 256) {
+        if (!disk_read_sector(d64path, isD81, track, sector, secBuf)) {
             break;
         }
         const uint8_t nextT = secBuf[0];
@@ -1884,7 +2011,6 @@ static bool extract_d64_chain_raw(const char * d64path, uint8_t track, uint8_t s
                 uint8_t * nb = iec_alloc(newCap);
                 if (!nb) {
                     free(buf);
-                    fclose(f);
                     return false;
                 }
                 memcpy(nb, buf, written);
@@ -1901,7 +2027,6 @@ static bool extract_d64_chain_raw(const char * d64path, uint8_t track, uint8_t s
         track  = nextT;
         sector = nextS;
     }
-    fclose(f);
 
     if (!ok || written == 0) {
         free(buf);
@@ -1914,22 +2039,18 @@ static bool extract_d64_chain_raw(const char * d64path, uint8_t track, uint8_t s
 
 static bool build_d64_directory_prg(const char * d64path, uint8_t ** outBuf, uint32_t * outLen)
 {
-    FILE * f = fopen(d64path, "rb");
-    if (!f) {
+    if (!d64path || d64path[0] == '\0') {
         return false;
     }
     const bool isD81 = disk_is_d81(d64path);
     uint8_t hdr[256];
-    const long hdrOfs = disk_track_sector_offset(isD81, isD81 ? 40 : 18, 0);
-    if (hdrOfs < 0 || fseek(f, hdrOfs, SEEK_SET) != 0 || fread(hdr, 1, 256, f) != 256) {
-        fclose(f);
+    if (!disk_read_sector(d64path, isD81, isD81 ? 40 : 18, 0, hdr)) {
         return false;
     }
 
     constexpr uint32_t DIR_CAP = 24576;
     uint8_t * buf = iec_alloc(DIR_CAP);
     if (!buf) {
-        fclose(f);
         return false;
     }
 
@@ -1964,14 +2085,12 @@ static bool build_d64_directory_prg(const char * d64path, uint8_t ** outBuf, uin
     uint16_t freeBlocks = 0;
     if (isD81) {
         uint8_t bam1[256], bam2[256];
-        const long b1Ofs = disk_track_sector_offset(true, 40, 1);
-        const long b2Ofs = disk_track_sector_offset(true, 40, 2);
-        if (b1Ofs >= 0 && fseek(f, b1Ofs, SEEK_SET) == 0 && fread(bam1, 1, 256, f) == 256) {
+        if (disk_read_sector(d64path, true, 40, 1, bam1)) {
             for (int i = 0; i < 39; ++i) { // Tracks 1..39 (exclude system track 40)
                 freeBlocks += bam1[0x10 + i * 6];
             }
         }
-        if (b2Ofs >= 0 && fseek(f, b2Ofs, SEEK_SET) == 0 && fread(bam2, 1, 256, f) == 256) {
+        if (disk_read_sector(d64path, true, 40, 2, bam2)) {
             for (int i = 0; i < 40; ++i) { // Tracks 41..80
                 freeBlocks += bam2[0x10 + i * 6];
             }
@@ -1986,10 +2105,9 @@ static bool build_d64_directory_prg(const char * d64path, uint8_t ** outBuf, uin
 
     static const char * const kTypeStr[6] = {"DEL", "SEQ", "PRG", "USR", "REL", "CBM"};
     uint8_t t = 0, s = 0, secBuf[256];
-    disk_dir_start(f, isD81, &t, &s);
+    disk_dir_start(d64path, isD81, &t, &s);
     for (int guard = 0; t != 0 && guard < 64 && pos + 64 < DIR_CAP; ++guard) {
-        const long ofs = disk_track_sector_offset(isD81, t, s);
-        if (ofs < 0 || fseek(f, ofs, SEEK_SET) != 0 || fread(secBuf, 1, 256, f) != 256) {
+        if (!disk_read_sector(d64path, isD81, t, s, secBuf)) {
             break;
         }
         for (int i = 0; i < 8 && pos + 48 < DIR_CAP; ++i) {
@@ -2026,7 +2144,6 @@ static bool build_d64_directory_prg(const char * d64path, uint8_t ** outBuf, uin
         t = secBuf[0];
         s = secBuf[1];
     }
-    fclose(f);
 
     if (pos + 32 < DIR_CAP) {
         push(0x01); push(0x01);
@@ -2178,27 +2295,19 @@ static void iec_exec_dos_cmd(void)
             return;
         }
         const uint8_t chIdx = (uint8_t)(vals[0] & 0x0Fu);
-        const long ofs = disk_track_sector_offset(disk_is_d81(s_mountedD64), (uint8_t)vals[2], (uint8_t)vals[3]);
-        if (ofs < 0) {
+        const bool isD81    = disk_is_d81(s_mountedD64);
+        if (disk_track_sector_offset(isD81, (uint8_t)vals[2], (uint8_t)vals[3]) < 0) {
             iec_set_error("66,ILLEGAL TRACK OR SECTOR,00,00\r");
-            return;
-        }
-        FILE * f = fopen(s_mountedD64, "rb");
-        if (!f) {
-            iec_set_error("74,DRIVE NOT READY,00,00\r");
             return;
         }
         if (!s_iecCh[chIdx].data) {
             s_iecCh[chIdx].data = iec_alloc(256);
             if (!s_iecCh[chIdx].data) {
-                fclose(f);
                 iec_set_error("70,NO CHANNEL,00,00\r");
                 return;
             }
         }
-        const bool readOk = (fseek(f, ofs, SEEK_SET) == 0 && fread(s_iecCh[chIdx].data, 1, 256, f) == 256);
-        fclose(f);
-        if (!readOk) {
+        if (!disk_read_sector(s_mountedD64, isD81, (uint8_t)vals[2], (uint8_t)vals[3], s_iecCh[chIdx].data)) {
             iec_set_error("21,READ ERROR,00,00\r");
             return;
         }

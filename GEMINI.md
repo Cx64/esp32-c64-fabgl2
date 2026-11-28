@@ -7,7 +7,7 @@ This project implements the Commodore 64 emulator (based on the MCUME / Teensy64
 1. **MCU & Memory**
    - **SoC**: `ESP32-PICO-D4` (Dual-Core Xtensa LX6 @ 240 MHz)
    - **Flash**: `4 MB` (`CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y`)
-   - **PSRAM & DRAM**: PSRAM enabled (`CONFIG_SPIRAM=y`, `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`, `CONFIG_SPIRAM_CACHE_WORKAROUND=y` for `ESP32-PICO-D4` rev `v1.0` compatibility in dual-core `even/odd` cache mode) to hold large/cold `.bss` buffers (`s_entries`, `s_pendingPrgData`) and extended heap; hot emulation state (`cpu` + `playSID`, ~66.5 KB) resides in zero-wait-state internal DRAM to guarantee full 50 Hz PAL even with 8 active sprites.
+   - **PSRAM & DRAM**: PSRAM enabled (`CONFIG_SPIRAM=y`, `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`, `CONFIG_SPIRAM_CACHE_WORKAROUND=y` for `ESP32-PICO-D4` rev `v1.0` compatibility in dual-core `even/odd` cache mode) to hold large/cold `.bss` buffers (`s_entries`, `s_pendingPrgData`), the mounted `.d64`/`.d81` disk image cache (`s_diskCacheData`), and extended heap; hot emulation state (`cpu` + `playSID`, ~66.5 KB) resides in zero-wait-state internal DRAM to guarantee full 50 Hz PAL even with 8 active sprites.
 
 2. **Framework & Build System**
    - **Pure ESP-IDF v6.x (CMake)** (`cmake_minimum_required(VERSION 3.22)`).
