@@ -92,22 +92,23 @@ struct tcpu {
   uint8_t _exrom:1, _game:1;
   uint8_t nmiLine;
   uint8_t swapJoysticks;
+  uint8_t cartActive;
+  uint16_t rdFastLimit;
+  uint16_t wrFastSpan;
   int cyclesPending;
 
   tvic vic;
   tcia cia1;
   tcia cia2;
 
+  const uint8_t * cartRomL;
+  const uint8_t * cartRomH;
+
   union {
 	uint8_t RAM[RAMSIZE];
 	uint16_t RAM16[RAMSIZE/2];
 	uint32_t RAM32[RAMSIZE/4];
   };
-
-
-
-  uint8_t cartrigeLO[1]; //TODO
-  uint8_t cartrigeHI[1]; //TODO
 
 };
 

@@ -37,6 +37,7 @@ extern "C" {
 #include "emuapi.h"
 }
 #include "c64.h"
+#include "cartridge.h"
 
 static const char * TAG = "c64_bridge";
 
@@ -108,6 +109,7 @@ static bool           s_spiBusInit = false;
 static char           s_romsDir[128] = "/sdcard";
 static char           s_curDir[256]  = "/sdcard";
 static char           s_mountedD64[256] = "";
+static char           s_mountedT64[256] = "";
 static char           s_selectedFile[128] = "";
 
 /* PSRAM Disk Image Cache for mounted .d64 / .d81 images */
@@ -119,11 +121,21 @@ static char               s_diskCachePath[256] = "";
 
 enum EntryKind : uint8_t {
     ENTRY_PARENT_DIR = 0,
-    ENTRY_DIR        = 1,
-    ENTRY_PRG_FILE   = 2,
-    ENTRY_D64_FILE   = 3,
-    ENTRY_D64_PRG    = 4,
-    ENTRY_D81_FILE   = 5,
+    ENTRY_CRT_EJECT  = 1,
+    ENTRY_DIR        = 2,
+    ENTRY_PRG_FILE   = 3,
+    ENTRY_D64_FILE   = 4,
+    ENTRY_D64_PRG    = 5,
+    ENTRY_D81_FILE   = 6,
+    ENTRY_T64_FILE   = 7,
+    ENTRY_T64_PRG    = 8,
+    ENTRY_CRT_FILE   = 9,
+};
+
+enum BrowserView : uint8_t {
+    VIEW_SD_DIR = 0,
+    VIEW_DISK   = 1,
+    VIEW_T64    = 2,
 };
 
 struct BrowserEntry {
@@ -133,15 +145,18 @@ struct BrowserEntry {
     uint8_t   d64Track;
     uint8_t   d64Sector;
     uint16_t  blocks;
+    uint16_t  t64LoadAddr;
+    uint32_t  t64Offset;
+    uint32_t  t64Len;
 };
 
 static constexpr int MAX_BROWSER_ENTRIES = 320;
 EXT_RAM_BSS_ATTR static BrowserEntry s_entries[MAX_BROWSER_ENTRIES];
-static int  s_entryCount = 0;
-static int  s_selIndex   = 0;
-static int  s_topIndex   = 0;
-static bool s_inD64View  = false;
-static char s_statusMsg[41] = "F12: Close | ENTER: Load | BS: Up";
+static int         s_entryCount  = 0;
+static int         s_selIndex    = 0;
+static int         s_topIndex    = 0;
+static BrowserView s_browserView = VIEW_SD_DIR;
+static char        s_statusMsg[41] = "F12: Close | ENTER: Load | BS: Up";
 
 /* Pending PRG RAM injection buffer in PSRAM */
 EXT_RAM_BSS_ATTR static uint8_t s_pendingPrgData[65536];
@@ -634,6 +649,8 @@ static int compare_entries(const void * a, const void * b)
     const BrowserEntry * eb = static_cast<const BrowserEntry *>(b);
     if (ea->kind == ENTRY_PARENT_DIR) return -1;
     if (eb->kind == ENTRY_PARENT_DIR) return 1;
+    if (ea->kind == ENTRY_CRT_EJECT) return -1;
+    if (eb->kind == ENTRY_CRT_EJECT) return 1;
     const bool aDir = (ea->kind == ENTRY_DIR);
     const bool bDir = (eb->kind == ENTRY_DIR);
     if (aDir != bDir) return aDir ? -1 : 1;
@@ -719,12 +736,161 @@ static void scan_d64_image(const char * d64path)
     snprintf(s_statusMsg, sizeof(s_statusMsg), "%s (%u PRG) | ENTER: Run", diskTag, prgCount);
 }
 
-static void scan_sd_directory(void)
+/* =========================================================================
+ * T64 Tape Image Helpers
+ * ========================================================================= */
+static bool ci_contains_n(const char * hay, size_t hayLen, const char * needle)
 {
+    const size_t nLen = strlen(needle);
+    if (nLen == 0 || hayLen < nLen) {
+        return false;
+    }
+    for (size_t i = 0; i <= hayLen - nLen; ++i) {
+        bool match = true;
+        for (size_t j = 0; j < nLen; ++j) {
+            if (tolower((unsigned char)hay[i + j]) != tolower((unsigned char)needle[j])) {
+                match = false;
+                break;
+            }
+        }
+        if (match) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool t64_validate_header(const uint8_t hdr[64], uint16_t * outScanCount)
+{
+    const char * sig = reinterpret_cast<const char *>(hdr);
+    if (!ci_contains_n(sig, 32, "c64") || !ci_contains_n(sig, 32, "tape")) {
+        return false;
+    }
+    const uint16_t maxEntries  = (uint16_t)(hdr[34] | (hdr[35] << 8));
+    const uint16_t usedEntries = (uint16_t)(hdr[36] | (hdr[37] << 8));
+    uint16_t count = (usedEntries > 0) ? usedEntries : maxEntries;
+    if (count == 0) {
+        count = 1;
+    }
+    if (count > 512) {
+        count = 512;
+    }
+    if (outScanCount) {
+        *outScanCount = count;
+    }
+    return true;
+}
+
+static uint32_t t64_entry_len(uint16_t startAddr, uint16_t endAddr, uint32_t dataOff, uint32_t fileSize)
+{
+    if (dataOff >= fileSize) {
+        return 0;
+    }
+    const uint32_t availLen = fileSize - dataOff;
+    const uint32_t hdrLen   = (endAddr > startAddr) ? (uint32_t)(endAddr - startAddr) : 0u;
+    uint32_t len = (hdrLen > 0u && hdrLen <= availLen) ? hdrLen : availLen;
+    const uint32_t maxMem = 65536u - (uint32_t)startAddr;
+    if (len > maxMem) {
+        len = maxMem;
+    }
+    return len;
+}
+
+static void scan_t64_image(const char * t64path)
+{
+    c64_bridge_iec_reset();
     s_entryCount = 0;
     s_selIndex   = 0;
     s_topIndex   = 0;
-    s_inD64View  = false;
+
+    BrowserEntry & up = s_entries[s_entryCount++];
+    memset(&up, 0, sizeof(up));
+    snprintf(up.name, sizeof(up.name), "..");
+    snprintf(up.disp, sizeof(up.disp), "[..] Back to SD directory");
+    up.kind = ENTRY_PARENT_DIR;
+
+    FILE * f = fopen(t64path, "rb");
+    if (!f) {
+        snprintf(s_statusMsg, sizeof(s_statusMsg), "Error opening T64");
+        return;
+    }
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        snprintf(s_statusMsg, sizeof(s_statusMsg), "Error reading T64");
+        return;
+    }
+    const long fsz = ftell(f);
+    if (fsz < 96 || fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        snprintf(s_statusMsg, sizeof(s_statusMsg), "Invalid T64 file");
+        return;
+    }
+
+    uint8_t hdr[64];
+    uint16_t scanCount = 0;
+    if (fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr) || !t64_validate_header(hdr, &scanCount)) {
+        fclose(f);
+        snprintf(s_statusMsg, sizeof(s_statusMsg), "Not a valid T64 image");
+        return;
+    }
+
+    const uint32_t fileSize = (uint32_t)fsz;
+    uint8_t ent[32];
+    for (uint16_t i = 0; i < scanCount && s_entryCount < MAX_BROWSER_ENTRIES; ++i) {
+        if (fread(ent, 1, sizeof(ent), f) != sizeof(ent)) {
+            break;
+        }
+        if (ent[0] != 1) {
+            continue; // Normal tape entry only
+        }
+        const uint16_t startAddr = (uint16_t)(ent[2] | (ent[3] << 8));
+        const uint16_t endAddr   = (uint16_t)(ent[4] | (ent[5] << 8));
+        const uint32_t dataOff   = (uint32_t)ent[8] | ((uint32_t)ent[9] << 8) |
+                                   ((uint32_t)ent[10] << 16) | ((uint32_t)ent[11] << 24);
+        const uint32_t dataLen   = t64_entry_len(startAddr, endAddr, dataOff, fileSize);
+        if (dataLen == 0) {
+            continue;
+        }
+
+        BrowserEntry & item = s_entries[s_entryCount++];
+        memset(&item, 0, sizeof(item));
+        int nameEnd = 16;
+        while (nameEnd > 0 && (ent[16 + nameEnd - 1] == ' ' || ent[16 + nameEnd - 1] == 0xA0 ||
+                               ent[16 + nameEnd - 1] == 0x00)) {
+            --nameEnd;
+        }
+        for (int c = 0; c < nameEnd; ++c) {
+            uint8_t ch = ent[16 + c];
+            if (ch < 0x20 || ch > 0x7E) {
+                ch = '?';
+            }
+            item.name[c] = (char)ch;
+        }
+        item.name[nameEnd] = '\0';
+        if (item.name[0] == '\0') {
+            snprintf(item.name, sizeof(item.name), "TAPE PRG %u", (unsigned)i);
+        }
+        item.kind        = ENTRY_T64_PRG;
+        item.t64LoadAddr = startAddr;
+        item.t64Offset   = dataOff;
+        item.t64Len      = dataLen;
+        char dispName[17];
+        snprintf(dispName, sizeof(dispName), "%.16s", item.name);
+        snprintf(item.disp, sizeof(item.disp), "%-16s $%04X %5uB PRG",
+                 dispName, (unsigned)startAddr, (unsigned)dataLen);
+    }
+    fclose(f);
+
+    const unsigned prgCount = (s_entryCount > 0) ? (unsigned)(s_entryCount - 1) : 0u;
+    snprintf(s_statusMsg, sizeof(s_statusMsg), "T64 (%u PRG) | ENTER: Run", prgCount);
+}
+
+static void scan_sd_directory(void)
+{
+    s_entryCount  = 0;
+    s_selIndex    = 0;
+    s_topIndex    = 0;
+    s_browserView = VIEW_SD_DIR;
 
     if (!s_sdMounted && !mount_sdcard()) {
         snprintf(s_statusMsg, sizeof(s_statusMsg), "SD card not found on /sdcard!");
@@ -733,9 +899,18 @@ static void scan_sd_directory(void)
 
     if (strcmp(s_curDir, "/sdcard") != 0) {
         BrowserEntry & up = s_entries[s_entryCount++];
+        memset(&up, 0, sizeof(up));
         snprintf(up.name, sizeof(up.name), "..");
         snprintf(up.disp, sizeof(up.disp), "[..]");
         up.kind = ENTRY_PARENT_DIR;
+    }
+
+    if (cart_is_loaded() && s_entryCount < MAX_BROWSER_ENTRIES) {
+        BrowserEntry & ej = s_entries[s_entryCount++];
+        memset(&ej, 0, sizeof(ej));
+        snprintf(ej.name, sizeof(ej.name), "EJECT_CRT");
+        snprintf(ej.disp, sizeof(ej.disp), "[EJECT CRT] %.24s", cart_get_name());
+        ej.kind = ENTRY_CRT_EJECT;
     }
 
     DIR * dir = opendir(s_curDir);
@@ -766,24 +941,40 @@ static void scan_sd_directory(void)
 
         if (isDir) {
             BrowserEntry & item = s_entries[s_entryCount++];
+            memset(&item, 0, sizeof(item));
             snprintf(item.name, sizeof(item.name), "%.63s", de->d_name);
             snprintf(item.disp, sizeof(item.disp), "[DIR] %.30s", de->d_name);
             item.kind = ENTRY_DIR;
         } else if (has_ext_ci(de->d_name, ".prg")) {
             BrowserEntry & item = s_entries[s_entryCount++];
+            memset(&item, 0, sizeof(item));
             snprintf(item.name, sizeof(item.name), "%.63s", de->d_name);
             snprintf(item.disp, sizeof(item.disp), "      %.30s", de->d_name);
             item.kind = ENTRY_PRG_FILE;
         } else if (has_ext_ci(de->d_name, ".d64")) {
             BrowserEntry & item = s_entries[s_entryCount++];
+            memset(&item, 0, sizeof(item));
             snprintf(item.name, sizeof(item.name), "%.63s", de->d_name);
             snprintf(item.disp, sizeof(item.disp), "[D64] %.30s", de->d_name);
             item.kind = ENTRY_D64_FILE;
         } else if (has_ext_ci(de->d_name, ".d81")) {
             BrowserEntry & item = s_entries[s_entryCount++];
+            memset(&item, 0, sizeof(item));
             snprintf(item.name, sizeof(item.name), "%.63s", de->d_name);
             snprintf(item.disp, sizeof(item.disp), "[D81] %.30s", de->d_name);
             item.kind = ENTRY_D81_FILE;
+        } else if (has_ext_ci(de->d_name, ".t64")) {
+            BrowserEntry & item = s_entries[s_entryCount++];
+            memset(&item, 0, sizeof(item));
+            snprintf(item.name, sizeof(item.name), "%.63s", de->d_name);
+            snprintf(item.disp, sizeof(item.disp), "[T64] %.30s", de->d_name);
+            item.kind = ENTRY_T64_FILE;
+        } else if (has_ext_ci(de->d_name, ".crt")) {
+            BrowserEntry & item = s_entries[s_entryCount++];
+            memset(&item, 0, sizeof(item));
+            snprintf(item.name, sizeof(item.name), "%.63s", de->d_name);
+            snprintf(item.disp, sizeof(item.disp), "[CRT] %.30s", de->d_name);
+            item.kind = ENTRY_CRT_FILE;
         }
     }
     closedir(dir);
@@ -791,7 +982,11 @@ static void scan_sd_directory(void)
     if (s_entryCount > 1) {
         qsort(s_entries, s_entryCount, sizeof(BrowserEntry), compare_entries);
     }
-    snprintf(s_statusMsg, sizeof(s_statusMsg), "ENTER:Open/Run  F12/ESC:Back");
+    if (cart_is_loaded()) {
+        snprintf(s_statusMsg, sizeof(s_statusMsg), "F7:Eject CRT | ENTER:Load | F12:Back");
+    } else {
+        snprintf(s_statusMsg, sizeof(s_statusMsg), "ENTER:Open/Run  F12/ESC:Back");
+    }
 }
 
 static void render_osd_menu(void)
@@ -805,11 +1000,15 @@ static void render_osd_menu(void)
     osd_print(titleCol > 0 ? titleCol : 0, 0, titleLine, 1, 14);
 
     char pathLine[41];
-    if (s_inD64View) {
+    if (s_browserView == VIEW_DISK) {
         const char * base = strrchr(s_mountedD64, '/');
         snprintf(pathLine, sizeof(pathLine), "%s: %.34s",
                  disk_is_d81(s_mountedD64) ? "D81" : "D64",
                  base ? (base + 1) : s_mountedD64);
+    } else if (s_browserView == VIEW_T64) {
+        const char * base = strrchr(s_mountedT64, '/');
+        snprintf(pathLine, sizeof(pathLine), "T64: %.34s",
+                 base ? (base + 1) : s_mountedT64);
     } else {
         snprintf(pathLine, sizeof(pathLine), "DIR: %.34s", s_curDir);
     }
@@ -827,7 +1026,7 @@ static void render_osd_menu(void)
     }
 
     if (s_entryCount == 0) {
-        osd_print(3, 10, "No .PRG/.D64/.D81 files found", 1, 6);
+        osd_print(3, 10, "No .PRG/.D64/.D81/.T64/.CRT found", 1, 6);
         osd_print(3, 12, "Copy files to /sdcard/c64", 15, 6);
     } else {
         for (int i = 0; i < LIST_ROWS; ++i) {
@@ -836,7 +1035,17 @@ static void render_osd_menu(void)
                 break;
             }
             const bool selected = (idx == s_selIndex);
-            const uint8_t fg = selected ? 0 : (s_entries[idx].kind == ENTRY_DIR ? 7 : 1);
+            const EntryKind kind = s_entries[idx].kind;
+            uint8_t fg = 1;
+            if (selected) {
+                fg = 0;
+            } else if (kind == ENTRY_DIR) {
+                fg = 7;
+            } else if (kind == ENTRY_CRT_EJECT) {
+                fg = 10;
+            } else if (kind == ENTRY_CRT_FILE) {
+                fg = 3;
+            }
             const uint8_t bg = selected ? 13 : 6;
             if (selected) {
                 osd_fill_row(LIST_START_ROW + i, ' ', fg, bg);
@@ -863,6 +1072,9 @@ static void render_osd_menu(void)
  * ========================================================================= */
 static bool stage_prg_from_file(const char * filepath)
 {
+    cart_unload();
+    s_mountedT64[0] = '\0';
+
     FILE * f = fopen(filepath, "rb");
     if (!f) {
         return false;
@@ -941,6 +1153,9 @@ static bool extract_d64_chain(const char * d64path, uint8_t track, uint8_t secto
 
 static bool stage_prg_from_d64(const char * d64path, uint8_t track, uint8_t sector)
 {
+    cart_unload();
+    s_mountedT64[0] = '\0';
+
     uint16_t loadAddr = 0;
     uint32_t len      = 0;
     if (!extract_d64_chain(d64path, track, sector, &loadAddr, s_pendingPrgData, sizeof(s_pendingPrgData), &len)) {
@@ -954,6 +1169,41 @@ static bool stage_prg_from_d64(const char * d64path, uint8_t track, uint8_t sect
     c64_bridge_iec_reset();
     ESP_LOGI(TAG, "Staged %s PRG (T%u/S%u): $%04X (%u bytes)",
              disk_is_d81(d64path) ? "D81" : "D64", track, sector, loadAddr, (unsigned)len);
+    return true;
+}
+
+static bool stage_prg_from_t64(const char * t64path, uint32_t dataOff, uint16_t loadAddr, uint32_t dataLen)
+{
+    if (!t64path || t64path[0] == '\0' || dataLen == 0) {
+        return false;
+    }
+    cart_unload();
+    s_mountedD64[0] = '\0';
+    disk_cache_clear();
+
+    FILE * f = fopen(t64path, "rb");
+    if (!f) {
+        return false;
+    }
+    if (fseek(f, (long)dataOff, SEEK_SET) != 0) {
+        fclose(f);
+        return false;
+    }
+    const size_t maxCopy = 65536u - (size_t)loadAddr;
+    const size_t wantLen = (dataLen <= maxCopy) ? (size_t)dataLen : maxCopy;
+    const size_t nRead   = fread(s_pendingPrgData, 1, wantLen, f);
+    fclose(f);
+    if (nRead == 0) {
+        return false;
+    }
+
+    s_pendingPrgLoadAddr = loadAddr;
+    s_pendingPrgLen      = (uint32_t)nRead;
+    s_bootWaitFrames     = 90;
+    s_hasPendingPrg      = true;
+    s_coldResetPending   = true;
+    c64_bridge_iec_reset();
+    ESP_LOGI(TAG, "Staged T64 PRG @ off=%u: $%04X (%u bytes)", (unsigned)dataOff, loadAddr, (unsigned)nRead);
     return true;
 }
 
@@ -1185,6 +1435,17 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                 }
                 break;
 
+            case fabgl::VK_F7:
+                if (cart_is_loaded()) {
+                    cart_unload();
+                    s_hasPendingPrg    = false;
+                    s_coldResetPending = true;
+                    s_osdVisible       = false;
+                    kb->emptyVirtualKeyQueue();
+                    return;
+                }
+                break;
+
             case fabgl::VK_F8:
                 s_perfLogEnabled = !s_perfLogEnabled;
                 save_preferences();
@@ -1217,7 +1478,7 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                 break;
 
             case fabgl::VK_BACKSPACE:
-                if (s_inD64View) {
+                if (s_browserView != VIEW_SD_DIR) {
                     scan_sd_directory();
                     needRedraw = true;
                 } else if (strcmp(s_curDir, "/sdcard") != 0) {
@@ -1240,7 +1501,7 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                 {
                     const BrowserEntry & sel = s_entries[s_selIndex];
                     if (sel.kind == ENTRY_PARENT_DIR) {
-                        if (s_inD64View) {
+                        if (s_browserView != VIEW_SD_DIR) {
                             scan_sd_directory();
                         } else {
                             char * slash = strrchr(s_curDir, '/');
@@ -1252,6 +1513,13 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                             scan_sd_directory();
                         }
                         needRedraw = true;
+                    } else if (sel.kind == ENTRY_CRT_EJECT) {
+                        cart_unload();
+                        s_hasPendingPrg    = false;
+                        s_coldResetPending = true;
+                        s_osdVisible       = false;
+                        kb->emptyVirtualKeyQueue();
+                        return;
                     } else if (sel.kind == ENTRY_DIR) {
                         char nextDir[256];
                         snprintf(nextDir, sizeof(nextDir), "%.188s/%.63s", s_curDir, sel.name);
@@ -1260,15 +1528,25 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                         needRedraw = true;
                     } else if (sel.kind == ENTRY_D64_FILE || sel.kind == ENTRY_D81_FILE) {
                         snprintf(s_mountedD64, sizeof(s_mountedD64), "%.188s/%.63s", s_curDir, sel.name);
+                        s_mountedT64[0] = '\0';
                         snprintf(s_selectedFile, sizeof(s_selectedFile), "%s", sel.name);
-                        s_inD64View = true;
+                        s_browserView = VIEW_DISK;
                         scan_d64_image(s_mountedD64);
+                        needRedraw = true;
+                    } else if (sel.kind == ENTRY_T64_FILE) {
+                        snprintf(s_mountedT64, sizeof(s_mountedT64), "%.188s/%.63s", s_curDir, sel.name);
+                        s_mountedD64[0] = '\0';
+                        disk_cache_clear();
+                        snprintf(s_selectedFile, sizeof(s_selectedFile), "%s", sel.name);
+                        s_browserView = VIEW_T64;
+                        scan_t64_image(s_mountedT64);
                         needRedraw = true;
                     } else if (sel.kind == ENTRY_PRG_FILE) {
                         char fullPath[384];
                         snprintf(fullPath, sizeof(fullPath), "%.250s/%.63s", s_curDir, sel.name);
                         snprintf(s_selectedFile, sizeof(s_selectedFile), "%s", sel.name);
                         s_mountedD64[0] = '\0';
+                        s_mountedT64[0] = '\0';
                         disk_cache_clear();
                         if (stage_prg_from_file(fullPath)) {
                             s_osdVisible = false;
@@ -1285,6 +1563,33 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                             return;
                         }
                         snprintf(s_statusMsg, sizeof(s_statusMsg), "Error reading disk track!");
+                        needRedraw = true;
+                    } else if (sel.kind == ENTRY_T64_PRG) {
+                        snprintf(s_selectedFile, sizeof(s_selectedFile), "%s", sel.name);
+                        if (stage_prg_from_t64(s_mountedT64, sel.t64Offset, sel.t64LoadAddr, sel.t64Len)) {
+                            s_osdVisible = false;
+                            kb->emptyVirtualKeyQueue();
+                            return;
+                        }
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Error reading T64 entry!");
+                        needRedraw = true;
+                    } else if (sel.kind == ENTRY_CRT_FILE) {
+                        char fullPath[384];
+                        snprintf(fullPath, sizeof(fullPath), "%.250s/%.63s", s_curDir, sel.name);
+                        char errBuf[41] = {0};
+                        if (cart_load_crt(fullPath, errBuf, sizeof(errBuf))) {
+                            snprintf(s_selectedFile, sizeof(s_selectedFile), "%s", sel.name);
+                            s_mountedD64[0]    = '\0';
+                            s_mountedT64[0]    = '\0';
+                            disk_cache_clear();
+                            s_hasPendingPrg    = false;
+                            s_coldResetPending = true;
+                            s_osdVisible       = false;
+                            kb->emptyVirtualKeyQueue();
+                            return;
+                        }
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "%.40s",
+                                 errBuf[0] ? errBuf : "Error loading CRT!");
                         needRedraw = true;
                     }
                 }
@@ -1509,8 +1814,10 @@ void c64_bridge_set_menu_open(bool open)
     if (open) {
         memset(s_kbdMatrixPAtoPB, 0, sizeof(s_kbdMatrixPAtoPB));
         s_joyMask = 0;
-        if (s_inD64View && s_mountedD64[0] != '\0') {
+        if (s_browserView == VIEW_DISK && s_mountedD64[0] != '\0') {
             scan_d64_image(s_mountedD64);
+        } else if (s_browserView == VIEW_T64 && s_mountedT64[0] != '\0') {
+            scan_t64_image(s_mountedT64);
         } else {
             scan_sd_directory();
         }
@@ -1862,7 +2169,75 @@ int c64_bridge_kernal_load(const char * req_name,
         return 0;
     }
 
-    /* 2. Fallback: load standalone .prg from current SD folder (only when no .d64 is mounted) */
+    /* 2. If a .t64 tape image is currently active, search its tape directory */
+    if (s_mountedT64[0] != '\0') {
+        FILE * f = fopen(s_mountedT64, "rb");
+        if (f) {
+            if (fseek(f, 0, SEEK_END) == 0) {
+                const long fsz = ftell(f);
+                uint8_t hdr[64];
+                uint16_t scanCount = 0;
+                if (fsz >= 96 && fseek(f, 0, SEEK_SET) == 0 &&
+                    fread(hdr, 1, sizeof(hdr), f) == sizeof(hdr) &&
+                    t64_validate_header(hdr, &scanCount)) {
+                    const uint32_t fileSize = (uint32_t)fsz;
+                    const char * pat = nullptr;
+                    int wantedType = -1;
+                    parse_cbm_load_spec(cleanName, &pat, &wantedType);
+                    const bool wildcard = (pat[0] == '\0' || strcmp(pat, "*") == 0);
+                    uint8_t ent[32];
+                    for (uint16_t i = 0; i < scanCount; ++i) {
+                        if (fread(ent, 1, sizeof(ent), f) != sizeof(ent)) {
+                            break;
+                        }
+                        if (ent[0] != 1) {
+                            continue;
+                        }
+                        uint8_t normName[16];
+                        memcpy(normName, &ent[16], 16);
+                        for (int k = 15; k >= 0; --k) {
+                            if (normName[k] == ' ' || normName[k] == 0x00 || normName[k] == 0xA0) {
+                                normName[k] = 0xA0;
+                            } else {
+                                break;
+                            }
+                        }
+                        if (!wildcard && !d64_name_match(pat, normName)) {
+                            continue;
+                        }
+                        const uint16_t startAddr = (uint16_t)(ent[2] | (ent[3] << 8));
+                        const uint16_t endAddr   = (uint16_t)(ent[4] | (ent[5] << 8));
+                        const uint32_t dataOff   = (uint32_t)ent[8] | ((uint32_t)ent[9] << 8) |
+                                                   ((uint32_t)ent[10] << 16) | ((uint32_t)ent[11] << 24);
+                        const uint32_t dataLen   = t64_entry_len(startAddr, endAddr, dataOff, fileSize);
+                        if (dataLen == 0) {
+                            continue;
+                        }
+                        const uint16_t dstAddr = (secondary_addr == 0) ? req_load_addr : startAddr;
+                        const size_t   maxCopy = 65536u - (size_t)dstAddr;
+                        const size_t   wantLen = (dataLen <= maxCopy) ? (size_t)dataLen : maxCopy;
+                        uint8_t *      dstBuf  = verify_only ? s_pendingPrgData : &ram64k[dstAddr];
+                        if (fseek(f, (long)dataOff, SEEK_SET) == 0 &&
+                            fread(dstBuf, 1, wantLen, f) == wantLen) {
+                            fclose(f);
+                            *out_load_addr = dstAddr;
+                            *out_end_addr  = (uint16_t)(dstAddr + wantLen);
+                            ESP_LOGI(TAG, "KERNAL LOAD hit T64 off=%u -> $%04X..$%04X (%u bytes)%s",
+                                     (unsigned)dataOff, dstAddr, *out_end_addr, (unsigned)wantLen,
+                                     verify_only ? " [VERIFY]" : "");
+                            return 1;
+                        }
+                        break;
+                    }
+                }
+            }
+            fclose(f);
+        }
+        ESP_LOGI(TAG, "KERNAL LOAD: \"%s\" NOT FOUND in T64", logName);
+        return 0;
+    }
+
+    /* 3. Fallback: load standalone .prg from current SD folder (only when no .d64/.t64 is mounted) */
     if (!s_sdMounted) {
         return 0;
     }

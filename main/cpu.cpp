@@ -7,6 +7,7 @@
 */
 
 #include "cpu.h"
+#include "cartridge.h"
 #include "esp_attr.h"
 
 #define FLAG_CARRY     0x01
@@ -44,6 +45,10 @@ static __attribute__((noinline)) uint8_t read6502_io(uint16_t address)
             return cia1_read(address);
         case 0xD:
             return cia2_read(address);
+        case 0xE:
+            return cpu.cartActive ? cart_io1_read(address) : cpu.RAM[address];
+        case 0xF:
+            return cpu.cartActive ? cart_io2_read(address) : cpu.RAM[address];
         default:
             return cpu.RAM[address];
     }
@@ -69,6 +74,20 @@ static __attribute__((noinline)) void write6502_io(uint16_t address, uint8_t val
         case 0xD:
             cia2_write(address, value);
             break;
+        case 0xE:
+            if (cpu.cartActive) {
+                cart_io1_write(address, value);
+            } else {
+                cpu.RAM[address] = value;
+            }
+            break;
+        case 0xF:
+            if (cpu.cartActive) {
+                cart_io2_write(address, value);
+            } else {
+                cpu.RAM[address] = value;
+            }
+            break;
         default:
             cpu.RAM[address] = value;
             break;
@@ -76,10 +95,26 @@ static __attribute__((noinline)) void write6502_io(uint16_t address, uint8_t val
 }
 
 /* =========================================================================
- * Inline IRAM PLA Read / Write ($A000..$FFFF + $0000..$00FF port $01)
+ * Inline IRAM PLA Read / Write ($A000..$FFFF + Cartridges + $00/$01 Port)
  * ========================================================================= */
 static __attribute__((noinline)) uint8_t IRAM_ATTR read6502_hi(uint16_t address)
 {
+    if (__builtin_expect(cpu._exrom && !cpu._game, 0)) {
+        if (address >= 0xE000u) {
+            return cpu.cartRomH ? cpu.cartRomH[address & 0x1FFFu] : 0xFFu;
+        }
+        if (address >= 0xD000u) {
+            if ((address & 0xFC00u) == 0xD800u) {
+                return cpu.vic.COLORRAM[address & 0x3FFu];
+            }
+            return read6502_io(address);
+        }
+        if (address >= 0x8000u && address < 0xA000u) {
+            return cpu.cartRomL ? cpu.cartRomL[address & 0x1FFFu] : 0xFFu;
+        }
+        return (address < 0x1000u) ? cpu.RAM[address] : 0x00u;
+    }
+
     const uint8_t pla = cpu.plaMode;
     if (address >= 0xE000u) {
         return (pla & 0x02u) ? rom_kernal[address & 0x1FFFu] : cpu.RAM[address];
@@ -99,12 +134,22 @@ static __attribute__((noinline)) uint8_t IRAM_ATTR read6502_hi(uint16_t address)
     if (address >= 0xC000u) {
         return cpu.RAM[address];
     }
-    return ((pla & 0x03u) == 0x03u) ? rom_basic[address & 0x1FFFu] : cpu.RAM[address];
+    if (address >= 0xA000u) {
+        if (!cpu._exrom && !cpu._game) {
+            return (pla & 0x02u) ? (cpu.cartRomH ? cpu.cartRomH[address & 0x1FFFu] : 0xFFu)
+                                 : cpu.RAM[address];
+        }
+        return ((pla & 0x03u) == 0x03u) ? rom_basic[address & 0x1FFFu] : cpu.RAM[address];
+    }
+    if (address >= 0x8000u && !cpu._exrom && (pla & 0x03u) == 0x03u) {
+        return cpu.cartRomL ? cpu.cartRomL[address & 0x1FFFu] : 0xFFu;
+    }
+    return cpu.RAM[address];
 }
 
 static inline __attribute__((always_inline)) uint8_t rd6502(uint16_t address, const uint8_t * ram)
 {
-    if (__builtin_expect(address < 0xA000u, 1)) {
+    if (__builtin_expect(address < cpu.rdFastLimit, 1)) {
         return ram[address];
     }
     return read6502_hi(address);
@@ -116,6 +161,18 @@ static __attribute__((noinline)) void IRAM_ATTR write6502_slow(uint16_t address,
         cpu.RAM[address] = value;
         if (__builtin_expect(address <= 1u, 0)) {
             cpu.plaMode = (uint8_t)(((cpu.RAM[0x01] & cpu.RAM[0x00]) | (~cpu.RAM[0x00])) & 0x07u);
+        }
+        return;
+    }
+    if (__builtin_expect(cpu._exrom && !cpu._game, 0)) {
+        if (address >= 0xD000u && address < 0xE000u) {
+            if ((address & 0xFC00u) == 0xD800u) {
+                cpu.vic.COLORRAM[address & 0x3FFu] = value & 0x0Fu;
+            } else {
+                write6502_io(address, value);
+            }
+        } else if (address < 0x1000u) {
+            cpu.RAM[address] = value;
         }
         return;
     }
@@ -132,7 +189,7 @@ static __attribute__((noinline)) void IRAM_ATTR write6502_slow(uint16_t address,
 
 static inline __attribute__((always_inline)) void wr6502(uint16_t address, uint8_t value, uint8_t * ram)
 {
-    if (__builtin_expect((uint16_t)(address - 0x0100u) < 0xCF00u, 1)) {
+    if (__builtin_expect((uint16_t)(address - 0x0100u) < cpu.wrFastSpan, 1)) {
         ram[address] = value;
         return;
     }
@@ -220,7 +277,7 @@ static __attribute__((noinline)) void sbc_bcd(uint8_t val, uint8_t & a, uint8_t 
 
 static inline uint8_t rare_rd(uint16_t address)
 {
-    return (address < 0xA000u) ? cpu.RAM[address] : read6502_hi(address);
+    return (address < cpu.rdFastLimit) ? cpu.RAM[address] : read6502_hi(address);
 }
 
 static inline void rare_wr(uint16_t address, uint8_t value)

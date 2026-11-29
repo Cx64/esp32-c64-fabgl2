@@ -41,6 +41,7 @@
 #include "vic.h"
 #include "cia1.h"
 #include "cia2.h"
+#include "cartridge.h"
 
 
 extern CONSTROM rarray_t PLA_READ[8];
@@ -59,8 +60,8 @@ uint8_t r_sid(uint32_t address)		{ return 0;}
 uint8_t r_col(uint32_t address)		{ return cpu.vic.COLORRAM[address & 0x3FF]; }
 uint8_t r_cia1(uint32_t address)	{ return cia1_read(address); }
 uint8_t r_cia2(uint32_t address)	{ return cia2_read(address); }
-uint8_t r_crtL(uint32_t address)	{ return cpu.cartrigeLO[address & 0x1fff]; } //Cartrige Low ($8000) 
-uint8_t r_crtH(uint32_t address)	{ return cpu.cartrigeHI[address & 0x1fff]; } 
+uint8_t r_crtL(uint32_t address)	{ return cpu.cartRomL ? cpu.cartRomL[address & 0x1fff] : 0xFF; } //Cartridge Low ($8000)
+uint8_t r_crtH(uint32_t address)	{ return cpu.cartRomH ? cpu.cartRomH[address & 0x1fff] : 0xFF; } 
 uint8_t r_nul(uint32_t address)		{ return 0;} //No RAM for Ultimax-cartrige
 uint8_t r_rnd(uint32_t address)		{ return 255;} //Random for $DE00-$DFFF
 
@@ -1080,39 +1081,8 @@ void resetPLA(void) {
 	cpu.RAM[1] = 0x1F;
 	cpu.plaMode = 0x07;
 
-/* Cartriges : 
-Normal   8kB cartridge at $8000       (ROML):      GAME = 1, EXROM = 0
-Normal  16kB cartridge at $8000/$a000 (ROML,ROMH): GAME = 0, EXROM = 0
-Ultimax 16kB cartridge at $8000/$e000 (ROML,ROMH): GAME = 0, EXROM = 1
-*/
-#if 1 //No Cartrige
-    cpu._game = 1;
-	cpu._exrom = 1;
-#else //TODO...
-    cpu._game = 0;
-	cpu._exrom = 0;	
-#endif	
+	cart_reset();
 
-#if 0
-	if (cpu._game == 1 && cpu._exrom==0) {
-		cpu.plamap_r = (rarray_t*)&PLA_READ_CARTRIGE_10[0x07];
-		cpu.plamap_w = (warray_t*)&PLA_WRITE[0x07];		
-	}
-	else 
-	if (cpu._game == 0 && cpu._exrom==0) {
-		cpu.plamap_r = (rarray_t*)&PLA_READ_CARTRIGE_00[0x07];
-		cpu.plamap_w = (warray_t*)&PLA_WRITE[0x07];		
-	}
-	else 
-	if (cpu._game == 0 && cpu._exrom==1) {
-		cpu.plamap_r = (rarray_t*)&PLA_READ_CARTRIGE_00[0x07];
-		cpu.plamap_w = (warray_t*)&PLA_WRITE[0x07];		
-	}	
-	else { //C64 without Cartridge
-		cpu.plamap_r = (rarray_t*)&PLA_READ[0x07];
-		cpu.plamap_w = (warray_t*)&PLA_WRITE[0x07];
-	}
-#endif
 	cpu.plamap_r = nullptr;
 	cpu.plamap_w = nullptr;
 }

@@ -1771,18 +1771,28 @@ void vic_adrchange(void) {
   uint8_t r18 = cpu.vic.R[0x18];
   cpu.vic.videomatrix =  cpu.vic.bank + (unsigned)(r18 & 0xf0) * 64;
 
+  const bool ultimax = (cpu._exrom && !cpu._game && cpu.cartRomH != nullptr);
+
   unsigned charsetAddr = r18 & 0x0e;
-  if  ((cpu.vic.bank & 0x4000) == 0) {
+  unsigned charsetOff  = charsetAddr * 0x400u + cpu.vic.bank;
+  if (ultimax && ((charsetOff & 0x3000u) == 0x3000u)) {
+    cpu.vic.charsetPtrBase = (uint8_t *)(cpu.cartRomH + 0x1000u + (charsetOff & 0x0FFFu));
+  } else if ((cpu.vic.bank & 0x4000) == 0) {
     if (charsetAddr == 0x04) cpu.vic.charsetPtrBase =  ((uint8_t *)&rom_characters);
     else if (charsetAddr == 0x06) cpu.vic.charsetPtrBase =  ((uint8_t *)&rom_characters) + 0x800;
     else
-      cpu.vic.charsetPtrBase = &cpu.RAM[charsetAddr * 0x400 + cpu.vic.bank] ;
-  } else
-    cpu.vic.charsetPtrBase = &cpu.RAM[charsetAddr * 0x400 + cpu.vic.bank];
+      cpu.vic.charsetPtrBase = &cpu.RAM[charsetOff];
+  } else {
+    cpu.vic.charsetPtrBase = &cpu.RAM[charsetOff];
+  }
 
   unsigned bitmapOffset = cpu.vic.bank | ((r18 & 0x08) * 0x400);
   if ((cpu.vic.R[0x11] & 0x60) == 0x60) bitmapOffset &= 0xf9ff;
-  cpu.vic.bitmapPtr = (uint8_t *)&cpu.RAM[bitmapOffset];
+  if (ultimax && ((bitmapOffset & 0x3000u) == 0x3000u)) {
+    cpu.vic.bitmapPtr = (uint8_t *)(cpu.cartRomH + 0x1000u + (bitmapOffset & 0x0FFFu));
+  } else {
+    cpu.vic.bitmapPtr = (uint8_t *)&cpu.RAM[bitmapOffset];
+  }
 
 }
 /*****************************************************************************************************/

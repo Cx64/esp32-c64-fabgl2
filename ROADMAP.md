@@ -4,9 +4,9 @@ Planned and candidate enhancements for **esp32-c64-fabgl2** on the **LilyGO TTGO
 
 ---
 
-### 1. Cartridge (`.CRT`) & Tape Container (`.T64`) Support
-- **`.CRT` Cartridges**: Leverage the existing PLA hooks (`r_crtL` / `r_crtH` in [`main/pla.cpp`](main/pla.cpp)) and PSRAM to support popular cartridge mappers—including **Normal 8/16 KB**, **Magic Desk**, **Ocean**, and **EasyFlash** (up to 1 MB)—enabling instant-boot cartridges and modern multi-load releases with zero fastloader overhead.
-- **`.T64` Tape Containers**: Add `.t64` directory parsing and program loading directly in the `F12` OSD browser.
+### 1. ~~Cartridge (`.CRT`) & Tape Container (`.T64`) Support~~ *(Implemented in v0.7)*
+- **`.CRT` Cartridges**: Leverages PLA/CPU fast-path banking and PSRAM to support **Generic** (8 KB / 16 KB / Ultimax), **Simons' BASIC**, **Ocean Type 1** (up to 512 KB), **C64GS**, **Dinamic**, **Magic Desk**, and **EasyFlash** (up to 1 MB) `.crt` cartridges, with `F7` / `[EJECT CRT]` ejection.
+- **`.T64` Tape Containers**: `.t64` directory parsing, instant PRG staging, and Kernal `LOAD` lookups directly in the `F12` OSD browser.
 
 ### 2. Save States (Instant Snapshots)
 - Capture and restore the full machine state (~70–80 KB: 64 KB main RAM, 1 KB Color RAM, and MOS 6510, VIC-II, CIA1, CIA2, SID, and PLA registers) to MicroSD slots stored alongside each game.

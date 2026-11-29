@@ -31,7 +31,7 @@ This project implements the Commodore 64 emulator (based on the MCUME / Teensy64
    - **Emulator Mapping**:
      - Full C64 8x8 keyboard matrix with Italian layout symbol translation (`Shift`, `AltGr`, accented keys, `LAlt + Arrows` for C64 cursor keys).
      - **Joystick Port 2** mapped to **Arrow keys** + **Ctrl** (Fire).
-     - **`F12` key**: open/close OSD menu for browsing and loading `.prg`, `.d64`, and `.d81` files from `/sdcard`.
+     - **`F12` key**: open/close OSD menu for browsing and loading `.prg`, `.d64`, `.d81`, `.t64`, and `.crt` files from `/sdcard` (`F7` / `[EJECT CRT]` unloads an active cartridge).
 
 5. **Audio (`driver/dac_continuous.h`)**
    - **Mono Output exclusively on `GPIO 25`**: channel `DAC_CHANNEL_MASK_CH0` via the official ESP-IDF v6 `driver/dac_continuous.h` driver at **`22050 Hz`** (SID synthesis via `reSID`).

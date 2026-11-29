@@ -6,6 +6,7 @@ idf_component_register(
         "emuapi.cpp"
         "AudioPlaySystem.cpp"
         "c64_fabgl_bridge.cpp"
+        "cartridge.cpp"
         "c64.cpp"
         "cia1.cpp"
         "cia2.cpp"

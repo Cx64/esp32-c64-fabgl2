@@ -10,7 +10,7 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
   - **CPU1**: Dedicated 100% to `VGADirectController::ISRHandler` (`IRAM_ATTR`, 4 scanlines per callback). To prevent PSRAM cache stalls inside the VGA interrupt, completed scanlines are packed into a compact 31.25 KB 4-bit nibble index buffer in internal SRAM (`160 B/line`) and expanded on the fly via a precomputed RGB222 pair LUT—without allocating a full RGB222 framebuffer in internal DRAM.
   - **CPU0**: Configured via `CONFIG_ESP_MAIN_TASK_AFFINITY_CPU0=y` to run C64 CPU/VIC/reSID emulation, PS/2 keyboard polling, MicroSD SPI transfers, and DAC DMA.
 - **PS/2 Input with Italian & US Layouts**: Driven by `fabgl::PS2Controller` (`PS2Preset::KeyboardPort0_MousePort1`) on the ULP FSM coprocessor. Defaults to **Italian (`IT`) layout** (switchable between `IT` and `US` with `F9` in the OSD menu, saved in NVS), with full C64 8×8 keyboard matrix mapping and Joystick Port 2 emulation.
-- **OSD File Browser (`F12`) & Virtual IEC Drive**: Browse `.prg` files, subdirectories, `.d64` (1541), and `.d81` (1581) disk images on MicroSD (`/sdcard/c64` or `/sdcard`). Selecting a program triggers a cold reset and injects the PRG into C64 RAM once `READY.` appears, queuing `RUN`. Also provides Virtual 1541/1581 IEC Device 8 Kernal traps (`LOAD`, `OPEN`/`CHKIN`/`CHRIN`/`CLOSE`, directory `"$"`, and `U1`/`B-R` sector reads) backed by a **PSRAM disk image cache** (~175 KB `.d64` / 800 KB `.d81` buffered once on mount for near-instant multi-file loading).
+- **OSD File Browser (`F12`), Cartridges & Virtual IEC Drive**: Browse `.prg` files, subdirectories, `.d64` (1541) / `.d81` (1581) disk images, `.t64` tape containers, and `.crt` cartridges on MicroSD (`/sdcard/c64` or `/sdcard`). Selecting a `.prg`/tape entry triggers a cold reset and injects it into C64 RAM once `READY.` appears, queuing `RUN`. `.crt` cartridges (Generic 8/16 KB/Ultimax, Simons' BASIC, Ocean Type 1, C64GS, Dinamic, Magic Desk, and EasyFlash up to 1 MB) bank directly out of PSRAM with `F7` / `[EJECT CRT]` ejection. Multi-file disk/tape titles are served via Virtual 1541/1581 IEC Device 8 & Kernal traps (`LOAD`, `OPEN`/`CHKIN`/`CHRIN`/`CLOSE`, directory `"$"`, and `U1`/`B-R` sector reads) backed by a **PSRAM disk image cache** (~175 KB `.d64` / 800 KB `.d81` buffered once on mount).
 - **ESP-IDF v6 Continuous DAC Audio**: Mono output strictly on **`GPIO 25`** (`DAC_CHANNEL_MASK_CH0`, `DAC_DIGI_CLK_SRC_DEFAULT`) via `driver/dac_continuous.h` so it never conflicts with the VGA APLL or PS/2 Mouse `CLK` (`GPIO 26`).
 - **ESP32 Rev `v1.0` Compatibility**: Built with `CONFIG_SPIRAM=y`, `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`, and `CONFIG_SPIRAM_CACHE_WORKAROUND=y` for reliable PSRAM access on the `ESP32-PICO-D4`.
 
@@ -55,8 +55,9 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 | :--- | :--- |
 | **`Up` / `Down`** | Move selection up / down |
 | **`Left` / `Right` / `PgUp` / `PgDn`** | Jump 10 items |
-| **`Enter`** | Open folder or `.d64`/`.d81` image / load and run `.prg` |
-| **`Backspace`** | Go back to parent folder / exit `.d64`/`.d81` view |
+| **`Enter`** | Open folder or `.d64`/`.d81`/`.t64` image / mount `.crt` / load and run `.prg` |
+| **`Backspace`** | Go back to parent folder / exit `.d64`/`.d81`/`.t64` view |
+| **`F7`** | Eject active `.crt` cartridge and cold-reset to BASIC |
 | **`F8`** | Toggle 5-second serial `Perf:` telemetry (`OFF` ↔ `ON`, persisted in NVS) |
 | **`F9`** | Toggle keyboard layout (`IT` ↔ `US`, persisted in NVS) |
 | **`F10`** | Toggle VGA timing (`60Hz` ↔ `75Hz`, persisted in NVS) |
@@ -66,12 +67,12 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 ## MicroSD Card Setup
 
 1. Format a MicroSD card as **FAT32**.
-2. Place your `.prg`, `.d64`, and `.d81` files inside `/c64` on the card (if `/sdcard/c64` exists, the browser opens it automatically; otherwise it falls back to `/sdcard`).
+2. Place your `.prg`, `.d64`, `.d81`, `.t64`, and `.crt` files inside `/c64` on the card (if `/sdcard/c64` exists, the browser opens it automatically; otherwise it falls back to `/sdcard`).
 3. Insert the card into the TTGO VGA32 slot and press **`F12`** while running to browse and launch programs.
 
 ### Disk & Fastloader Compatibility
 
-- **Supported**: Single-file `.prg` programs and multi-file `.d64` (1541) / `.d81` (1581, 800 KB) disk images using standard Kernal/IEC disk routines (`LOAD`, `OPEN`/`CHKIN`/`CHRIN`/`CLOSE`, directory `"$"`, and direct `U1`/`B-R` sector reads)—equivalent to an **SD2IEC** or **VICE with True Drive Emulation disabled**.
+- **Supported**: Single-file `.prg` programs, `.t64` tape containers, `.crt` cartridges (Normal 8/16 KB/Ultimax, Simons' BASIC, Ocean Type 1, C64GS, Dinamic, Magic Desk, EasyFlash), and multi-file `.d64` (1541) / `.d81` (1581, 800 KB) disk images using standard Kernal/IEC disk routines (`LOAD`, `OPEN`/`CHKIN`/`CHRIN`/`CLOSE`, directory `"$"`, and direct `U1`/`B-R` sector reads)—equivalent to an **SD2IEC** or **VICE with True Drive Emulation disabled**.
 - **Not supported**: **Custom 1541 CPU fastloaders (`M-W` / `M-E`) and True Drive Emulation**. Games or cracks that upload and execute 6502 code inside a real 1541 drive (such as IRQ fastloaders) are not supported; for multi-load titles, use **1581 `.d81`** / **SD2IEC / Kernal-loader patched `.d64`** images or single-file `.prg` versions.
 
 ## Building & Flashing
@@ -130,7 +131,8 @@ The firmware version is tracked in [`version.txt`](version.txt), which ESP-IDF a
 - [`sdkconfig.defaults`](sdkconfig.defaults) — Default configuration (4 MB Flash, PSRAM + rev1 cache workaround, `CPU0` main task affinity, ULP FSM, FATFS LFN)
 - [`partitions.csv`](partitions.csv) — Custom 4 MB partition table (`factory` + `ota_0`)
 - [`GEMINI.md`](GEMINI.md) — Hardware and architectural constraints for TTGO VGA32
-- [`main/c64_fabgl_bridge.h`](main/c64_fabgl_bridge.h) / [`main/c64_fabgl_bridge.cpp`](main/c64_fabgl_bridge.cpp) — FabGL2 VGA/PS2 bridge, OSD browser, `.prg`/`.d64`/`.d81` loader, MicroSD SPI mount, and `dac_continuous` audio output
+- [`main/c64_fabgl_bridge.h`](main/c64_fabgl_bridge.h) / [`main/c64_fabgl_bridge.cpp`](main/c64_fabgl_bridge.cpp) — FabGL2 VGA/PS2 bridge, OSD browser, `.prg`/`.d64`/`.d81`/`.t64` loader, MicroSD SPI mount, and `dac_continuous` audio output
+- [`main/cartridge.h`](main/cartridge.h) / [`main/cartridge.cpp`](main/cartridge.cpp) — `.CRT` cartridge parser and PSRAM mapper engine (Generic, Simons' BASIC, Ocean Type 1, C64GS, Dinamic, Magic Desk, EasyFlash)
 - [`main/go.cpp`](main/go.cpp) — Dual-core task orchestration (`CPU0` I/O & audio task alongside C64 main loop)
 - [`main/emuapi.cpp`](main/emuapi.cpp) — Emulator hardware abstraction layer adapted to the FabGL2 bridge
 - [`main/AudioPlaySystem.cpp`](main/AudioPlaySystem.cpp) — Audio mixer routed through `c64_bridge_audio_*`

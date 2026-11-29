@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and firmware versioning is tracked in [`version.txt`](version.txt).
 
+## [0.7] - 2026-11-29
+
+### Added
+- Commodore 64 **`.CRT` cartridge** engine ([`main/cartridge.h`](main/cartridge.h) / [`main/cartridge.cpp`](main/cartridge.cpp)) backed by 8 KB PSRAM banks (up to 1 MB / 128 banks) and zero-overhead CPU fast-path banking (`cpu.rdFastLimit` / `cpu.wrFastSpan` in [`main/cpu.cpp`](main/cpu.cpp), [`main/pla.cpp`](main/pla.cpp), and Ultimax VIC-II ROMH charset/bitmap mapping in [`main/vic.cpp`](main/vic.cpp)).
+- Supported `.CRT` hardware mappers: **Generic / Normal** (`0`: 8 KB, 16 KB, Ultimax), **Simons' BASIC** (`4`), **Ocean Type 1** (`5`: up to 512 KB), **C64GS / System 3** (`15`), **Dinamic** (`17`), **Magic Desk** (`19`: up to 1 MB), and **EasyFlash** (`32`: up to 1 MB + 256 B I/O2 SRAM + Ultimax boot mode).
+- **`[EJECT CRT]`** entry and **`F7`** shortcut inside the `F12` OSD menu to cleanly unload the active cartridge and cold-reset to C64 BASIC.
+- Commodore 64 **`.T64` tape container** support across the `F12` OSD browser (`[T64]` view with entry load addresses and sizes), instant PRG staging/autoload, and Kernal `LOAD` (`$FFD5`) lookups.
+
+### Changed
+- Updated `README.md`, `GEMINI.md`, and `ROADMAP.md` for `v0.7` (`.CRT` and `.T64` support).
+
 ## [0.6] - 2026-11-28
 
 ### Added
