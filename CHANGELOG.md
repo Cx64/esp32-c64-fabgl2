@@ -11,7 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - **SoftAP & Home Wi-Fi STA**: Automatically connects to saved home Wi-Fi credentials from NVS (`c64wifi`) or `/sdcard/wifi.txt` with a 10-second fallback to SoftAP (`C64-VGA32` / `commodore64`, `192.168.4.1`); **`F5`** forces SoftAP immediately.
   - **Self-contained Web UI** (`esp_http_server`, Core 0 only): Browse `/sdcard`, multi-file drag-and-drop uploads with progress bar, downloads, folder creation, renaming, deletion, and in-browser Wi-Fi credential setup—without removing the MicroSD card from the LEGO case.
   - Live VGA OSD status screen showing active mode, SSID, password/URL, and last SD action.
-- Added Core-0 Wi-Fi/lwIP Kconfig defaults in [`sdkconfig.defaults`](sdkconfig.defaults) (IRAM optimizations off, PSRAM Wi-Fi/lwIP buffers, IPv6/WPA3 trimmed to keep the firmware well under 1 MB).
+- Added Core-0 Wi-Fi/lwIP Kconfig defaults in [`sdkconfig.defaults`](sdkconfig.defaults) (IRAM optimizations off, PSRAM Wi-Fi/lwIP buffers, WPA3/Enterprise trimmed, and global `-Os` optimization with `-O2` preserved on `main/` to fit cleanly inside the 1 MB `factory` partition).
 
 ### Changed
 - Updated `README.md`, `GEMINI.md`, and `ROADMAP.md` for `v0.8`.

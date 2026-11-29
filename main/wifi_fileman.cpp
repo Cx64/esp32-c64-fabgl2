@@ -389,33 +389,91 @@ static esp_err_t send_json_ok(httpd_req_t * req)
     return httpd_resp_sendstr(req, "{\"ok\":true}");
 }
 
-static void send_json_escaped(httpd_req_t * req, const char * s)
-{
-    char chunk[128];
-    size_t pos = 0;
-    auto flush = [&]() {
-        if (pos > 0) {
-            httpd_resp_send_chunk(req, chunk, pos);
-            pos = 0;
-        }
-    };
-    auto push = [&](char c) {
-        if (pos >= sizeof(chunk) - 1) flush();
-        chunk[pos++] = c;
-    };
-    for (const uint8_t * p = reinterpret_cast<const uint8_t *>(s); *p; ++p) {
-        const uint8_t c = *p;
-        if (c == '"' || c == '\\') {
-            push('\\');
-            push((char)c);
-        } else if (c < 0x20) {
-            push(' ');
+struct JsonChunkWriter {
+    httpd_req_t * req;
+    char *        buf;
+    size_t        cap;
+    size_t        pos;
+    esp_err_t     err;
+    char          smallBuf[128];
+
+    explicit JsonChunkWriter(httpd_req_t * r)
+        : req(r), buf(nullptr), cap(0), pos(0), err(ESP_OK)
+    {
+        buf = static_cast<char *>(malloc(1024));
+        if (buf) {
+            cap = 1024;
         } else {
-            push((char)c);
+            buf = smallBuf;
+            cap = sizeof(smallBuf);
         }
     }
-    flush();
-}
+
+    ~JsonChunkWriter()
+    {
+        if (buf && buf != smallBuf) {
+            free(buf);
+        }
+    }
+
+    void flush(void)
+    {
+        if (err == ESP_OK && pos > 0) {
+            err = httpd_resp_send_chunk(req, buf, pos);
+            pos = 0;
+        }
+    }
+
+    void writeRaw(const char * s, size_t len)
+    {
+        size_t off = 0;
+        while (err == ESP_OK && off < len) {
+            const size_t space = cap - pos;
+            if (space == 0) {
+                flush();
+                continue;
+            }
+            const size_t take = (len - off < space) ? (len - off) : space;
+            memcpy(buf + pos, s + off, take);
+            pos += take;
+            off += take;
+        }
+    }
+
+    void writeStr(const char * s)
+    {
+        if (s) {
+            writeRaw(s, strlen(s));
+        }
+    }
+
+    void writeEscaped(const char * s)
+    {
+        if (!s) return;
+        for (const uint8_t * p = reinterpret_cast<const uint8_t *>(s); *p && err == ESP_OK; ++p) {
+            const uint8_t c = *p;
+            if (c == '"' || c == '\\') {
+                char esc[2] = { '\\', static_cast<char>(c) };
+                writeRaw(esc, 2);
+            } else if (c < 0x20 || c == 0x7F) {
+                char sp = ' ';
+                writeRaw(&sp, 1);
+            } else {
+                char ch = static_cast<char>(c);
+                writeRaw(&ch, 1);
+            }
+        }
+    }
+
+    esp_err_t finish(void)
+    {
+        flush();
+        if (err != ESP_OK) {
+            return err;
+        }
+        return httpd_resp_send_chunk(req, nullptr, 0);
+    }
+};
 
 /* =========================================================================
  * NVS & /sdcard/wifi.txt Credentials
@@ -481,6 +539,12 @@ static esp_err_t handle_index(httpd_req_t * req)
 {
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     return httpd_resp_send(req, kIndexHtml, HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t handle_favicon(httpd_req_t * req)
+{
+    httpd_resp_set_status(req, "204 No Content");
+    return httpd_resp_send(req, nullptr, 0);
 }
 
 struct DirListEntry {
@@ -553,23 +617,29 @@ static esp_err_t handle_api_list(httpd_req_t * req)
     }
 
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_sendstr_chunk(req, "{\"dir\":\"");
-    send_json_escaped(req, dirPath);
-    httpd_resp_sendstr_chunk(req, "\",\"entries\":[");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
 
-    char numBuf[32];
-    for (int i = 0; i < count; ++i) {
-        if (i > 0) httpd_resp_sendstr_chunk(req, ",");
-        httpd_resp_sendstr_chunk(req, "{\"name\":\"");
-        send_json_escaped(req, items[i].name);
-        snprintf(numBuf, sizeof(numBuf), "\",\"isDir\":%s,\"size\":%u}",
-                 items[i].isDir ? "true" : "false", (unsigned)items[i].size);
-        httpd_resp_sendstr_chunk(req, numBuf);
+    JsonChunkWriter jw(req);
+    jw.writeStr("{\"dir\":\"");
+    jw.writeEscaped(dirPath);
+    jw.writeStr("\",\"entries\":[");
+
+    char numBuf[64];
+    for (int i = 0; i < count && jw.err == ESP_OK; ++i) {
+        if (i > 0) jw.writeStr(",");
+        jw.writeStr("{\"name\":\"");
+        jw.writeEscaped(items[i].name);
+        const int n = snprintf(numBuf, sizeof(numBuf), "\",\"isDir\":%s,\"size\":%u}",
+                               items[i].isDir ? "true" : "false", (unsigned)items[i].size);
+        if (n > 0) {
+            const size_t nlen = (n < (int)sizeof(numBuf)) ? (size_t)n : (sizeof(numBuf) - 1);
+            jw.writeRaw(numBuf, nlen);
+        }
     }
 
     free(items);
-    httpd_resp_sendstr_chunk(req, "]}");
-    return httpd_resp_send_chunk(req, nullptr, 0);
+    jw.writeStr("]}");
+    return jw.finish();
 }
 
 static esp_err_t handle_api_upload(httpd_req_t * req)
@@ -749,14 +819,17 @@ static esp_err_t handle_api_wifi_get(httpd_req_t * req)
     wifi_fileman_get_status(&st);
 
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_sendstr_chunk(req, "{\"mode\":\"");
-    send_json_escaped(req, st.modeStr);
-    httpd_resp_sendstr_chunk(req, "\",\"defaultDir\":\"");
-    send_json_escaped(req, s_defaultDir);
-    httpd_resp_sendstr_chunk(req, "\",\"savedSsid\":\"");
-    send_json_escaped(req, ssid);
-    httpd_resp_sendstr_chunk(req, "\"}");
-    return httpd_resp_send_chunk(req, nullptr, 0);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+
+    JsonChunkWriter jw(req);
+    jw.writeStr("{\"mode\":\"");
+    jw.writeEscaped(st.modeStr);
+    jw.writeStr("\",\"defaultDir\":\"");
+    jw.writeEscaped(s_defaultDir);
+    jw.writeStr("\",\"savedSsid\":\"");
+    jw.writeEscaped(ssid);
+    jw.writeStr("\"}");
+    return jw.finish();
 }
 
 static esp_err_t handle_api_wifi_post(httpd_req_t * req)
@@ -788,7 +861,7 @@ static bool start_http_server(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.core_id          = 0;
     cfg.stack_size       = 8192;
-    cfg.max_uri_handlers = 10;
+    cfg.max_uri_handlers = 12;
     cfg.lru_purge_enable = true;
 
     if (httpd_start(&s_httpd, &cfg) != ESP_OK) {
@@ -798,6 +871,7 @@ static bool start_http_server(void)
 
     static const httpd_uri_t uris[] = {
         { "/",             HTTP_GET,  handle_index,         nullptr },
+        { "/favicon.ico",  HTTP_GET,  handle_favicon,       nullptr },
         { "/api/list",     HTTP_GET,  handle_api_list,      nullptr },
         { "/api/upload",   HTTP_POST, handle_api_upload,    nullptr },
         { "/api/download", HTTP_GET,  handle_api_download,  nullptr },
