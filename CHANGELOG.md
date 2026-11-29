@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and firmware versioning is tracked in [`version.txt`](version.txt).
 
+## [0.8.1] - 2026-11-29
+
+### Fixed
+- **VIC-II Sprite Collisions & Top-Border Sequencer** ([`main/vic.cpp`](main/vic.cpp)), hardware-verified on *Airwolf* (`.crt`):
+  - Replaced single-sprite ID tracking in `spriteLine[]` with an 8-bit multi-sprite occupancy mask (`SPRITENUM`) and preserved sprite-to-background priority (`MDP`) separately so overlapping sprites no longer hide collisions or corruption behind other sprites.
+  - Aligned sprite Y range checks across top/bottom borders (`r < 47 || r > LASTDISPLAYLINE - 1`) to match active raster lines.
+  - Kept the VIC-II sequencer (`vc += 40`), character/bitmap fetch, and `$D01F` sprite-to-foreground collision latching active behind `borderFlag` (lines `48..50` and active non-idle frames), resolving missing ceiling/top-border collisions.
+  - Made `$D01E` and `$D01F` collision registers strictly read-only on CPU writes (reads continue to clear them).
+
 ## [0.8] - 2026-11-29
 
 ### Added

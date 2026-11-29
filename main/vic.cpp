@@ -160,7 +160,7 @@ static inline __attribute__((always_inline)) void emit_8px_mc_partial(
 /*****************************************************************************************************/
 /*****************************************************************************************************/
 
-#define SPRITENUM(data) (1 << ((data >> 8) & 0x07))
+#define SPRITENUM(data) (((data) >> 8) & 0xFF)
 #define CHARSETPTR() cpu.vic.charsetPtr = cpu.vic.charsetPtrBase + cpu.vic.rc;
 #define CYCLES(x) {if (cpu.vic.badline) {cia_clockt(x);} else {cpu_clock(x);} }
 
@@ -234,7 +234,7 @@ void IRAM_ATTR mode0 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t
             int spritenum = SPRITENUM(sprite);
             int spritepixel = sprite & 0x0f;
 
-            if (sprite & 0x4000) {   // Sprite: Hinter Text  MDP = 1
+            if (sprite & 0x0010) {   // Sprite: Hinter Text  MDP = 1
               if (chr & 0x80) {
                 cpu.vic.fgcollision |= spritenum;
                 pixel = fgcol;
@@ -324,7 +324,7 @@ void IRAM_ATTR mode1 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t
             if (sprite) {     // Sprite: Ja
               int spritenum = SPRITENUM(sprite);
               pixel = sprite & 0x0f; //Hintergrundgrafik
-              if (sprite & 0x4000) {   // MDP = 1
+              if (sprite & 0x0010) {   // MDP = 1
                 if (chr & 0x80) { //Vordergrundpixel ist gesetzt
                   cpu.vic.fgcollision |= spritenum;
                   pixel = colors[3];
@@ -354,7 +354,7 @@ void IRAM_ATTR mode1 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t
             if (sprite) {    // Sprite: Ja
               int spritenum = SPRITENUM(sprite);
               pixel = sprite & 0x0f; //Hintergrundgrafik
-              if (sprite & 0x4000) {  // MDP = 1
+              if (sprite & 0x0010) {  // MDP = 1
                 if (c & 0x02) {  //Vordergrundpixel ist gesetzt (10/11)
                   cpu.vic.fgcollision |= spritenum;
                   pixel = colors[c];
@@ -372,7 +372,7 @@ void IRAM_ATTR mode1 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t
             if (sprite) {    // Sprite: Ja
               int spritenum = SPRITENUM(sprite);
               pixel = sprite & 0x0f; //Hintergrundgrafik
-              if (sprite & 0x4000) {  // MDP = 1
+              if (sprite & 0x0010) {  // MDP = 1
                 if (c & 0x02) { //Vordergrundpixel ist gesetzt (10/11)
                   cpu.vic.fgcollision |= spritenum;
                   pixel = colors[c];
@@ -473,7 +473,7 @@ void IRAM_ATTR mode2 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t
           if (sprite) {     // Sprite: Ja
             int spritenum = SPRITENUM(sprite);
             pixel = sprite & 0x0f; //Hintergrundgrafik
-            if (sprite & 0x4000) {   // MDP = 1
+            if (sprite & 0x0010) {   // MDP = 1
               if (chr & 0x80) { //Vordergrundpixel ist gesetzt
                 cpu.vic.fgcollision |= spritenum;
                 pixel = fgcol;
@@ -557,7 +557,7 @@ void IRAM_ATTR mode3 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t
           if (sprite) {    // Sprite: Ja
             int spritenum = SPRITENUM(sprite);
             pixel = sprite & 0x0f; //Hintergrundgrafik
-            if (sprite & 0x4000) {  // MDP = 1
+            if (sprite & 0x0010) {  // MDP = 1
               if (c & 0x02) {  //Vordergrundpixel ist gesetzt
                 cpu.vic.fgcollision |= spritenum;
                 pixel = colors[c];
@@ -575,7 +575,7 @@ void IRAM_ATTR mode3 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t
           if (sprite) {    // Sprite: Ja
             int spritenum = SPRITENUM(sprite);
             pixel = sprite & 0x0f; //Hintergrundgrafik
-            if (sprite & 0x4000) {  // MDP = 1
+            if (sprite & 0x0010) {  // MDP = 1
               if (c & 0x02) {  //Vordergrundpixel ist gesetzt
                 cpu.vic.fgcollision |= spritenum;
                 pixel = colors[c];
@@ -661,7 +661,7 @@ void IRAM_ATTR mode4 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t
 
           if (sprite) {     // Sprite: Ja
             int spritenum = SPRITENUM(sprite);
-            if (sprite & 0x4000) {   // Sprite: Hinter Text
+            if (sprite & 0x0010) {   // Sprite: Hinter Text
               if (chr & 0x80) {
                 cpu.vic.fgcollision |= spritenum;
                 pixel = fgcol;
@@ -768,7 +768,7 @@ void mode5 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
             int spritenum = SPRITENUM(sprite);
             pixel = sprite & 0x0f; //Hintergrundgrafik
 
-            if (sprite & 0x4000) {   // MDP = 1
+            if (sprite & 0x0010) {   // MDP = 1
               if (chr & 0x80) { //Vordergrundpixel ist gesetzt
                 cpu.vic.fgcollision |= spritenum;
                 pixel = 0;
@@ -799,7 +799,7 @@ void mode5 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
           if (sprite) {    // Sprite: Ja
             int spritenum = SPRITENUM(sprite);
             pixel = sprite & 0x0f; //Hintergrundgrafik
-            if (sprite & 0x4000) {  // MDP = 1
+            if (sprite & 0x0010) {  // MDP = 1
 
               if (chr & 0x80) {  //Vordergrundpixel ist gesetzt
                 cpu.vic.fgcollision |= spritenum;
@@ -822,7 +822,7 @@ void mode5 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
           if (sprite) {    // Sprite: Ja
             int spritenum = SPRITENUM(sprite);
             pixel = sprite & 0x0f; //Hintergrundgrafik
-            if (sprite & 0x4000) {  // MDP = 1
+            if (sprite & 0x0010) {  // MDP = 1
               if (chr & 0x80) { //Vordergrundpixel ist gesetzt
                 cpu.vic.fgcollision |= spritenum;
                 pixel = 0;
@@ -918,7 +918,7 @@ void mode6 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
           */
           int spritenum = SPRITENUM(sprite);
           pixel = sprite & 0x0f; //Hintergrundgrafik
-          if (sprite & 0x4000) {   // MDP = 1
+          if (sprite & 0x0010) {   // MDP = 1
             if (chr & 0x80) { //Vordergrundpixel ist gesetzt
               cpu.vic.fgcollision |= spritenum;
               pixel = 0;
@@ -1006,7 +1006,7 @@ void mode7 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
         if (sprite) {    // Sprite: Ja
           int spritenum = SPRITENUM(sprite);
           pixel = sprite & 0x0f;//Hintergrundgrafik
-          if (sprite & 0x4000) {  // MDP = 1
+          if (sprite & 0x0010) {  // MDP = 1
 
             if (chr & 0x80) {  //Vordergrundpixel ist gesetzt
               cpu.vic.fgcollision |= spritenum;
@@ -1028,7 +1028,7 @@ void mode7 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
         if (sprite) {    // Sprite: Ja
           int spritenum = SPRITENUM(sprite);
           pixel = sprite & 0x0f;//Hintergrundgrafik
-          if (sprite & 0x4000) {  // MDP = 1
+          if (sprite & 0x0010) {  // MDP = 1
 
             if (chr & 0x80) {  //Vordergrundpixel ist gesetzt
               cpu.vic.fgcollision |= spritenum;
@@ -1083,6 +1083,15 @@ void mode7 (tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc) {
 typedef void (*modes_t)( tpixel *p, const tpixel *pe, uint16_t *spl, const uint16_t vc ); //Funktionspointer
 const modes_t DRAM_ATTR modes[8] = {mode0, mode1, mode2, mode3, mode4, mode5, mode6, mode7};
 
+
+static inline __attribute__((always_inline)) void vic_latch_fg_collision(void) {
+  if (cpu.vic.fgcollision) {
+    if (cpu.vic.MD == 0) {
+      cpu.vic.R[0x19] |= 2 | ((cpu.vic.R[0x1a] & 2) << 6);
+    }
+    cpu.vic.MD |= (uint8_t)cpu.vic.fgcollision;
+  }
+}
 
 void IRAM_ATTR vic_do(void) {
 
@@ -1193,10 +1202,22 @@ void IRAM_ATTR vic_do(void) {
   }
 
   if (r < FIRSTDISPLAYLINE || r > LASTDISPLAYLINE ) {
-    if (r == 0)
+    if (r >= 0x30 && r < FIRSTDISPLAYLINE && !cpu.vic.idle) {
+      cpu.vic.fgcollision = 0;
+      const uint8_t xs = cpu.vic.XSCROLL;
+      p = c64_bridge_line_buffer(0);
+      pe = p + SCREEN_WIDTH;
+      spl = &cpu.vic.spriteLine[24 + xs];
+      mode = (cpu.vic.ECM << 2) | (cpu.vic.BMM << 1) | cpu.vic.MCM;
+      modes[mode](p + xs, pe, spl, vc);
+      vc = (vc + 40) & 0x3ff;
+      vic_latch_fg_collision();
+      cpu_clock(3);
+    } else if (r == 0) {
       cpu_clock(CYCLESPERRASTERLINE - 10 - 2 - MAXCYCLESSPRITES - 1); // (minus hblank l + r)
-    else
-      cpu_clock(CYCLESPERRASTERLINE - 10 - 2 - MAXCYCLESSPRITES  );
+    } else {
+      cpu_clock(CYCLESPERRASTERLINE - 10 - 2 - MAXCYCLESSPRITES);
+    }
     goto noDisplayIncRC;
   }
 
@@ -1210,10 +1231,21 @@ void IRAM_ATTR vic_do(void) {
 
 
   if (cpu.vic.borderFlag) {
-	cpu_clock(5);
-    fastFillLineNoSprites(p, pe + BORDER_RIGHT, cpu.vic.colors[0]);
+    if (!cpu.vic.idle) {
+      cpu.vic.fgcollision = 0;
+      const uint8_t xs = cpu.vic.XSCROLL;
+      mode = (cpu.vic.ECM << 2) | (cpu.vic.BMM << 1) | cpu.vic.MCM;
+      modes[mode](p + xs, pe, spl + xs, vc);
+      vc = (vc + 40) & 0x3ff;
+      vic_latch_fg_collision();
+      memset(p, (uint8_t)cpu.vic.colors[0], SCREEN_WIDTH);
+      cpu_clock(5);
+    } else {
+      cpu_clock(5);
+      fastFillLineNoSprites(p, pe + BORDER_RIGHT, cpu.vic.colors[0]);
+    }
     c64_bridge_commit_line(r - FIRSTDISPLAYLINE);
-    goto noDisplayIncRC ;
+    goto noDisplayIncRC;
   }
 
 
@@ -1354,12 +1386,7 @@ g-Zugriff
     gelöscht werden.
   */
 
-  if (cpu.vic.fgcollision) {
-    if (cpu.vic.MD == 0) {
-      cpu.vic.R[0x19] |= 2 | ( (cpu.vic.R[0x1a] & 2) << 6);
-    }
-    cpu.vic.MD |= cpu.vic.fgcollision;
-  }
+  vic_latch_fg_collision();
 
   /*****************************************************************************************************/
 
@@ -1463,8 +1490,8 @@ noDisplayIncRC:
 
     #define SET_SPR_PIXEL(dst, col) do { \
       const uint16_t _prev = *(dst); \
-      if (_prev == 0) *(dst) = (col); \
-      else collision |= b | (1 << ((_prev >> 8) & 0x07)); \
+      if (_prev == 0) { *(dst) = (col); } \
+      else { *(dst) = (uint16_t)(_prev | maskHi); collision |= (uint8_t)((_prev >> 8) | b); } \
     } while (0)
 
     for (unsigned short i = 0; i < 8; i++) {
@@ -1493,7 +1520,7 @@ noDisplayIncRC:
           //Sprite Cycles END
 
 
-          if (r < FIRSTDISPLAYLINE || r > LASTDISPLAYLINE ) continue;
+          if (r < 47 || r > LASTDISPLAYLINE - 1) continue;
 
           uint16_t x =  (((cpu.vic.R[0x10] >> i) & 1) << 8) | cpu.vic.R[i * 2];
           if (x >= SPRITE_MAX_X) continue;
@@ -1508,12 +1535,14 @@ noDisplayIncRC:
           if (x < minX) minX = x;
 
           uint16_t * slp = &cpu.vic.spriteLine[x]; //Sprite-Line-Pointer
-          unsigned short upperByte = ( 0x80 | ( (cpu.vic.MDP & b) ? 0x40 : 0 ) | i ) << 8; //Bit7 = Sprite "da", Bit 6 = Sprite-Priorität vor Grafik/Text, Bits 3..0 = Spritenummer
+          const uint16_t maskHi   = (uint16_t)(b << 8); // Bits 8..15: sprite occupancy bitmask
+          const uint16_t prioFlag = (cpu.vic.MDP & b) ? 0x0010u : 0u; // Bit 4: background priority MDP
+          const uint16_t upperWord = (uint16_t)(maskHi | prioFlag);
           uint32_t bits = spriteData << 8;
 
           //Sprite in Spritezeile schreiben:
           if ((cpu.vic.MMC & b) == 0) { // NO MULTICOLOR
-            const uint16_t color = upperByte | cpu.vic.R[0x27 + i];
+            const uint16_t color = upperWord | (cpu.vic.R[0x27 + i] & 0x0Fu);
 
             if ((cpu.vic.MXE & b) == 0) { // NO MULTICOLOR, NO SPRITE-EXPANSION
               while (bits) {
@@ -1534,9 +1563,9 @@ noDisplayIncRC:
           } else { // MULTICOLOR
             const uint16_t colors[4] = {
               0,
-              (uint16_t)(upperByte | cpu.vic.R[0x25]),
-              (uint16_t)(upperByte | cpu.vic.R[0x27 + i]),
-              (uint16_t)(upperByte | cpu.vic.R[0x26]),
+              (uint16_t)(upperWord | (cpu.vic.R[0x25] & 0x0Fu)),
+              (uint16_t)(upperWord | (cpu.vic.R[0x27 + i] & 0x0Fu)),
+              (uint16_t)(upperWord | (cpu.vic.R[0x26] & 0x0Fu)),
             };
 
             if ((cpu.vic.MXE & b) == 0) { // MULTICOLOR, NO SPRITE-EXPANSION
@@ -1845,7 +1874,7 @@ void vic_write(uint32_t address, uint8_t value) {
       break;
     case 0x1e:
     case 0x1f:
-      cpu.vic.R[address] = 0;
+      /* $D01E and $D01F are read-only on real hardware (cleared only on read) */
       break;
     case 0x20 ... 0x2E:
       cpu.vic.R[address] = value & 0x0f;
