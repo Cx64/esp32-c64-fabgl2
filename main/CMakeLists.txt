@@ -7,6 +7,7 @@ idf_component_register(
         "AudioPlaySystem.cpp"
         "c64_fabgl_bridge.cpp"
         "cartridge.cpp"
+        "wifi_fileman.cpp"
         "c64.cpp"
         "cia1.cpp"
         "cia2.cpp"
@@ -50,6 +51,10 @@ idf_component_register(
         nvs_flash
         spi_flash
         esp_app_format
+        esp_wifi
+        esp_netif
+        esp_event
+        esp_http_server
 )
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE VERSION="0.16")

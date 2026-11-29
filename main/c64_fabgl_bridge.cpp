@@ -38,6 +38,7 @@ extern "C" {
 }
 #include "c64.h"
 #include "cartridge.h"
+#include "wifi_fileman.h"
 
 static const char * TAG = "c64_bridge";
 
@@ -136,6 +137,7 @@ enum BrowserView : uint8_t {
     VIEW_SD_DIR = 0,
     VIEW_DISK   = 1,
     VIEW_T64    = 2,
+    VIEW_WIFI   = 3,
 };
 
 struct BrowserEntry {
@@ -156,6 +158,7 @@ static int         s_entryCount  = 0;
 static int         s_selIndex    = 0;
 static int         s_topIndex    = 0;
 static BrowserView s_browserView = VIEW_SD_DIR;
+static uint32_t    s_wifiLastRev = 0;
 static char        s_statusMsg[41] = "F12: Close | ENTER: Load | BS: Up";
 
 /* Pending PRG RAM injection buffer in PSRAM */
@@ -983,10 +986,54 @@ static void scan_sd_directory(void)
         qsort(s_entries, s_entryCount, sizeof(BrowserEntry), compare_entries);
     }
     if (cart_is_loaded()) {
-        snprintf(s_statusMsg, sizeof(s_statusMsg), "F7:Eject CRT | ENTER:Load | F12:Back");
+        snprintf(s_statusMsg, sizeof(s_statusMsg), "F6:WiFi F7:EjCRT | ENTER:Load");
     } else {
-        snprintf(s_statusMsg, sizeof(s_statusMsg), "ENTER:Open/Run  F12/ESC:Back");
+        snprintf(s_statusMsg, sizeof(s_statusMsg), "F6:WiFi | ENTER:Open/Run | F12:Back");
     }
+}
+
+static void render_wifi_osd(const WifiFilemanStatus & st)
+{
+    s_wifiLastRev = st.revision;
+    osd_clear(14, 6);
+    osd_fill_row(0, ' ', 1, 14);
+    char titleLine[41];
+    snprintf(titleLine, sizeof(titleLine), "** C64 FABGL2 v%.8s WIFI FILE MGR **",
+             esp_app_get_description()->version);
+    const int titleCol = ((int)OSD_COLS - (int)strlen(titleLine)) / 2;
+    osd_print(titleCol > 0 ? titleCol : 0, 0, titleLine, 1, 14);
+
+    osd_fill_row(1, ' ', 7, 6);
+    osd_print(1, 1, "ON-DEMAND SD CARD WEB FILE MANAGER", 7, 6);
+    osd_fill_row(2, '-', 14, 6);
+
+    char line[41];
+    snprintf(line, sizeof(line), "Mode : %.32s", st.modeStr[0] ? st.modeStr : "-");
+    osd_print(1, 4, line, 1, 6);
+
+    snprintf(line, sizeof(line), "SSID : %.32s", st.ssid[0] ? st.ssid : "-");
+    osd_print(1, 6, line, 1, 6);
+
+    snprintf(line, sizeof(line), "Pass : %.32s", st.passHint[0] ? st.passHint : "-");
+    osd_print(1, 7, line, 15, 6);
+
+    snprintf(line, sizeof(line), "URL  : http://%.24s", st.ipStr[0] ? st.ipStr : "...");
+    osd_print(1, 9, line, 13, 6);
+
+    snprintf(line, sizeof(line), "Root : %.32s", s_curDir);
+    osd_print(1, 11, line, 3, 6);
+
+    snprintf(line, sizeof(line), "Last : %.32s", st.lastAction[0] ? st.lastAction : "-");
+    osd_print(1, 13, line, 7, 6);
+
+    osd_print(1, 16, "Open the URL above in a browser on", 14, 6);
+    osd_print(1, 17, "your PC or phone to manage SD files.", 14, 6);
+    osd_print(1, 19, "(Tip: configure home Wi-Fi in Web UI)", 15, 6);
+
+    osd_fill_row(22, '-', 14, 6);
+    osd_print(1, 23, "F5:Force AP Mode  ESC/F6:Stop Wi-Fi", 3, 6);
+    osd_fill_row(24, ' ', 1, 11);
+    osd_print(1, 24, "Wi-Fi stays OFF during C64 emulation", 7, 11);
 }
 
 static void render_osd_menu(void)
@@ -1383,6 +1430,40 @@ static void handle_osd_input(fabgl::Keyboard * kb)
         return;
     }
 
+    if (s_browserView == VIEW_WIFI) {
+        wifi_fileman_poll();
+        WifiFilemanStatus st;
+        wifi_fileman_get_status(&st);
+        if (st.revision != s_wifiLastRev) {
+            render_wifi_osd(st);
+        }
+
+        fabgl::VirtualKeyItem item;
+        while (kb->virtualKeyAvailable() > 0) {
+            if (!kb->getNextVirtualKey(&item, 0)) {
+                break;
+            }
+            if (!item.down) {
+                continue;
+            }
+            if (item.vk == fabgl::VK_ESCAPE || item.vk == fabgl::VK_F6) {
+                wifi_fileman_stop();
+                disk_cache_clear();
+                scan_sd_directory();
+                render_osd_menu();
+                return;
+            }
+            if (item.vk == fabgl::VK_F5) {
+                wifi_fileman_stop();
+                wifi_fileman_start(s_curDir, true);
+                wifi_fileman_get_status(&st);
+                render_wifi_osd(st);
+                return;
+            }
+        }
+        return;
+    }
+
     fabgl::VirtualKeyItem item;
     bool needRedraw = false;
 
@@ -1434,6 +1515,22 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                     needRedraw = true;
                 }
                 break;
+
+            case fabgl::VK_F6:
+                if (!s_sdMounted && !mount_sdcard()) {
+                    snprintf(s_statusMsg, sizeof(s_statusMsg), "SD card not mounted!");
+                    needRedraw = true;
+                    break;
+                }
+                disk_cache_clear();
+                s_browserView = VIEW_WIFI;
+                wifi_fileman_start(s_curDir, false);
+                {
+                    WifiFilemanStatus wst;
+                    wifi_fileman_get_status(&wst);
+                    render_wifi_osd(wst);
+                }
+                return;
 
             case fabgl::VK_F7:
                 if (cart_is_loaded()) {
@@ -1824,6 +1921,11 @@ void c64_bridge_set_menu_open(bool open)
         render_osd_menu();
         s_osdVisible = true;
     } else {
+        if (wifi_fileman_is_active() || s_browserView == VIEW_WIFI) {
+            wifi_fileman_stop();
+            disk_cache_clear();
+            s_browserView = VIEW_SD_DIR;
+        }
         s_osdVisible = false;
     }
 }

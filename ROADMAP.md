@@ -28,9 +28,9 @@ Planned and candidate enhancements for **esp32-c64-fabgl2** on the **LilyGO TTGO
 ### 6. Pixel-Perfect Screenshots to MicroSD
 - Dump the 4-bit `320×200` indexed SRAM framebuffer directly into pixel-perfect `.bmp` (or `.png`) files under `/sdcard/screenshots/` via a dedicated hotkey or `F12` OSD action, with minimal memory and CPU overhead.
 
-### 7. On-Demand Wi-Fi Web File Manager
-- Optional Wi-Fi AP/STA HTTP file manager toggleable from the `F12` OSD—and kept **completely disabled during emulation** so Wi-Fi imposes zero CPU, IRAM, or audio/VGA timing overhead.
-- Lets you upload, rename, and organize `.prg`, `.d64`, `.d81`, and `.crt` files on MicroSD from any PC or smartphone browser without removing the card from the LEGO enclosure.
+### 7. ~~On-Demand Wi-Fi Web File Manager~~ *(Implemented in v0.8)*
+- Wi-Fi AP/STA HTTP file manager toggled via `F6` inside the `F12` OSD—and **completely stopped during emulation** so Wi-Fi imposes zero CPU, IRAM, or audio/VGA timing overhead.
+- Supports home Wi-Fi STA credentials (NVS `c64wifi` or `/sdcard/wifi.txt`) with 10-second fallback to SoftAP (`C64-VGA32` / `commodore64` at `http://192.168.4.1`), multi-file drag-and-drop uploads, downloads, rename, mkdir, and delete without removing the card from the LEGO enclosure.
 
 ### 8. Bluetooth Gamepad Support (BLE / Classic)
 - Add wireless gamepad support (e.g., 8BitDo or standard BLE HID controllers) mapped to C64 Joystick Ports 1 & 2.

@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and firmware versioning is tracked in [`version.txt`](version.txt).
 
+## [0.8] - 2026-11-29
+
+### Added
+- **On-Demand Wi-Fi Web File Manager** ([`main/wifi_fileman.h`](main/wifi_fileman.h) / [`main/wifi_fileman.cpp`](main/wifi_fileman.cpp)), toggled via **`F6`** inside the `F12` OSD menu and completely stopped whenever returning to C64 emulation (`F12` / `Esc` / `F6`):
+  - **SoftAP & Home Wi-Fi STA**: Automatically connects to saved home Wi-Fi credentials from NVS (`c64wifi`) or `/sdcard/wifi.txt` with a 10-second fallback to SoftAP (`C64-VGA32` / `commodore64`, `192.168.4.1`); **`F5`** forces SoftAP immediately.
+  - **Self-contained Web UI** (`esp_http_server`, Core 0 only): Browse `/sdcard`, multi-file drag-and-drop uploads with progress bar, downloads, folder creation, renaming, deletion, and in-browser Wi-Fi credential setup—without removing the MicroSD card from the LEGO case.
+  - Live VGA OSD status screen showing active mode, SSID, password/URL, and last SD action.
+- Added Core-0 Wi-Fi/lwIP Kconfig defaults in [`sdkconfig.defaults`](sdkconfig.defaults) (IRAM optimizations off, PSRAM Wi-Fi/lwIP buffers, IPv6/WPA3 trimmed to keep the firmware well under 1 MB).
+
+### Changed
+- Updated `README.md`, `GEMINI.md`, and `ROADMAP.md` for `v0.8`.
+
 ## [0.7] - 2026-11-29
 
 ### Added

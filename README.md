@@ -12,6 +12,7 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 - **PS/2 Input with Italian & US Layouts**: Driven by `fabgl::PS2Controller` (`PS2Preset::KeyboardPort0_MousePort1`) on the ULP FSM coprocessor. Defaults to **Italian (`IT`) layout** (switchable between `IT` and `US` with `F9` in the OSD menu, saved in NVS), with full C64 8×8 keyboard matrix mapping and Joystick Port 2 emulation.
 - **OSD File Browser (`F12`), Cartridges & Virtual IEC Drive**: Browse `.prg` files, subdirectories, `.d64` (1541) / `.d81` (1581) disk images, `.t64` tape containers, and `.crt` cartridges on MicroSD (`/sdcard/c64` or `/sdcard`). Selecting a `.prg`/tape entry triggers a cold reset and injects it into C64 RAM once `READY.` appears, queuing `RUN`. `.crt` cartridges (Generic 8/16 KB/Ultimax, Simons' BASIC, Ocean Type 1, C64GS, Dinamic, Magic Desk, and EasyFlash up to 1 MB) bank directly out of PSRAM with `F7` / `[EJECT CRT]` ejection. Multi-file disk/tape titles are served via Virtual 1541/1581 IEC Device 8 & Kernal traps (`LOAD`, `OPEN`/`CHKIN`/`CHRIN`/`CLOSE`, directory `"$"`, and `U1`/`B-R` sector reads) backed by a **PSRAM disk image cache** (~175 KB `.d64` / 800 KB `.d81` buffered once on mount).
 - **ESP-IDF v6 Continuous DAC Audio**: Mono output strictly on **`GPIO 25`** (`DAC_CHANNEL_MASK_CH0`, `DAC_DIGI_CLK_SRC_DEFAULT`) via `driver/dac_continuous.h` so it never conflicts with the VGA APLL or PS/2 Mouse `CLK` (`GPIO 26`).
+- **On-Demand Wi-Fi Web File Manager (`F6` in OSD)**: Start a lightweight Core-0 HTTP file server right from the `F12` menu to upload (drag & drop), download, rename, create folders, and delete files on MicroSD from any PC or phone browser—without removing the SD card from the enclosure. Connects to your home Wi-Fi (configured in the Web UI or `/sdcard/wifi.txt`) or falls back automatically to SoftAP (`C64-VGA32` / `commodore64` at `http://192.168.4.1`), and shuts down completely on exit (`0%` overhead during emulation).
 - **ESP32 Rev `v1.0` Compatibility**: Built with `CONFIG_SPIRAM=y`, `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`, and `CONFIG_SPIRAM_CACHE_WORKAROUND=y` for reliable PSRAM access on the `ESP32-PICO-D4`.
 
 ## Hardware & Pinout (LilyGO TTGO VGA32)
@@ -57,6 +58,7 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 | **`Left` / `Right` / `PgUp` / `PgDn`** | Jump 10 items |
 | **`Enter`** | Open folder or `.d64`/`.d81`/`.t64` image / mount `.crt` / load and run `.prg` |
 | **`Backspace`** | Go back to parent folder / exit `.d64`/`.d81`/`.t64` view |
+| **`F6`** | Open / stop On-Demand Wi-Fi Web File Manager (`F5` forces SoftAP) |
 | **`F7`** | Eject active `.crt` cartridge and cold-reset to BASIC |
 | **`F8`** | Toggle 5-second serial `Perf:` telemetry (`OFF` ↔ `ON`, persisted in NVS) |
 | **`F9`** | Toggle keyboard layout (`IT` ↔ `US`, persisted in NVS) |
@@ -133,6 +135,7 @@ The firmware version is tracked in [`version.txt`](version.txt), which ESP-IDF a
 - [`GEMINI.md`](GEMINI.md) — Hardware and architectural constraints for TTGO VGA32
 - [`main/c64_fabgl_bridge.h`](main/c64_fabgl_bridge.h) / [`main/c64_fabgl_bridge.cpp`](main/c64_fabgl_bridge.cpp) — FabGL2 VGA/PS2 bridge, OSD browser, `.prg`/`.d64`/`.d81`/`.t64` loader, MicroSD SPI mount, and `dac_continuous` audio output
 - [`main/cartridge.h`](main/cartridge.h) / [`main/cartridge.cpp`](main/cartridge.cpp) — `.CRT` cartridge parser and PSRAM mapper engine (Generic, Simons' BASIC, Ocean Type 1, C64GS, Dinamic, Magic Desk, EasyFlash)
+- [`main/wifi_fileman.h`](main/wifi_fileman.h) / [`main/wifi_fileman.cpp`](main/wifi_fileman.cpp) — On-demand Core-0 Wi-Fi AP/STA + `esp_http_server` SD card web file manager
 - [`main/go.cpp`](main/go.cpp) — Dual-core task orchestration (`CPU0` I/O & audio task alongside C64 main loop)
 - [`main/emuapi.cpp`](main/emuapi.cpp) — Emulator hardware abstraction layer adapted to the FabGL2 bridge
 - [`main/AudioPlaySystem.cpp`](main/AudioPlaySystem.cpp) — Audio mixer routed through `c64_bridge_audio_*`

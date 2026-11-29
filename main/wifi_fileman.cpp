@@ -1,0 +1,1018 @@
+#include "wifi_fileman.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "esp_err.h"
+#include "esp_event.h"
+#include "esp_heap_caps.h"
+#include "esp_http_server.h"
+#include "esp_log.h"
+#include "esp_mac.h"
+#include "esp_netif.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "nvs.h"
+
+static const char * TAG = "c64_wifi_fm";
+
+static constexpr const char * SOFTAP_SSID       = "C64-VGA32";
+static constexpr const char * SOFTAP_PASS       = "commodore64";
+static constexpr int64_t      STA_TIMEOUT_US    = 10000000LL; // 10 seconds
+static constexpr int          STA_MAX_RETRIES   = 3;
+static constexpr size_t       IO_CHUNK_SIZE     = 4096;
+
+static SemaphoreHandle_t  s_statusMutex      = nullptr;
+static WifiFilemanStatus  s_status           = {};
+static bool               s_netifInitialized = false;
+static bool               s_wifiInitialized  = false;
+static bool               s_handlersReg      = false;
+static esp_netif_t *      s_apNetif          = nullptr;
+static esp_netif_t *      s_staNetif         = nullptr;
+static httpd_handle_t     s_httpd            = nullptr;
+static esp_event_handler_instance_t s_wifiEvtInst = nullptr;
+static esp_event_handler_instance_t s_ipEvtInst   = nullptr;
+
+static char               s_defaultDir[256]  = "/sdcard";
+static volatile bool      s_active           = false;
+static volatile bool      s_pendingStaHttpd  = false;
+static volatile bool      s_pendingApFallback = false;
+static volatile int       s_staRetryCount    = 0;
+static int64_t            s_staStartUs       = 0;
+
+/* =========================================================================
+ * Self-Contained Offline Web File Manager UI (C64 Retro Blue Theme)
+ * ========================================================================= */
+static const char kIndexHtml[] = R"HTML(<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>C64 VGA32 SD File Manager</title>
+<style>
+:root{--bg:#282c64;--panel:#353a82;--fg:#b8c8ff;--hi:#ffffff;--acc:#78e08f;--warn:#ff7979;--bd:#6c75d6}
+*{box-sizing:border-box}
+body{margin:0;padding:16px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;background:var(--bg);color:var(--fg)}
+.wrap{max-width:900px;margin:0 auto}
+header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;padding:12px 16px;background:var(--panel);border:2px solid var(--bd);border-radius:6px;margin-bottom:12px}
+h1{margin:0;font-size:18px;color:var(--hi)}
+.btn{background:#4850a8;color:var(--hi);border:1px solid var(--bd);padding:6px 10px;border-radius:4px;cursor:pointer;font-family:inherit;font-size:13px;text-decoration:none;display:inline-block}
+.btn:hover{background:#5a63c4}
+.btn-del{background:#7d3240;border-color:#b84b5f}
+.btn-del:hover{background:#9c3d4f}
+.card{background:var(--panel);border:2px solid var(--bd);border-radius:6px;padding:12px 16px;margin-bottom:12px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.path{font-weight:bold;color:var(--acc);word-break:break-all;flex:1}
+#drop{border:2px dashed var(--bd);border-radius:6px;padding:18px;text-align:center;cursor:pointer;transition:.15s}
+#drop.over{border-color:var(--acc);background:rgba(120,224,143,.1)}
+#progWrap{display:none;margin-top:10px}
+#progBar{width:100%;height:14px;background:#1d204a;border:1px solid var(--bd);border-radius:4px;overflow:hidden}
+#progFill{height:100%;width:0%;background:var(--acc);transition:width .1s}
+#progTxt{font-size:12px;margin-top:4px;color:var(--hi)}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{padding:7px 6px;border-bottom:1px solid rgba(184,200,255,.18);text-align:left}
+th{color:var(--hi);font-size:12px;text-transform:uppercase}
+td.sz{text-align:right;white-space:nowrap;width:90px}
+td.act{text-align:right;white-space:nowrap}
+.tag{display:inline-block;padding:1px 5px;border-radius:3px;font-size:11px;font-weight:bold;margin-right:6px;background:#202454;color:#ffd866}
+.tag.dir{color:var(--acc)}
+.tag.crt{color:#70e8ff}
+.tag.t64{color:#ff9ff3}
+a.name{color:var(--hi);text-decoration:none;font-weight:bold;word-break:break-all}
+a.name:hover{text-decoration:underline;color:var(--acc)}
+input[type=text],input[type=password]{background:#1e224e;color:var(--hi);border:1px solid var(--bd);padding:6px 8px;border-radius:4px;font-family:inherit;font-size:13px}
+#wifiPanel{display:none;margin-top:10px;padding-top:10px;border-top:1px solid var(--bd)}
+#toast{font-size:13px;margin-top:8px;min-height:18px;color:var(--acc)}
+@media(max-width:600px){.hide-sm{display:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>** C64 FABGL2 FILE MANAGER **</h1>
+  <div class="row">
+    <button class="btn" onclick="toggleWifi()">Wi-Fi Settings</button>
+    <button class="btn" onclick="loadDir(curDir)">Refresh</button>
+  </div>
+</header>
+
+<div class="card">
+  <div class="row">
+    <span class="path" id="curPath">/sdcard</span>
+    <button class="btn" id="upBtn" onclick="goUp()">[..] Up</button>
+    <button class="btn" onclick="mkFolder()">New Folder</button>
+  </div>
+  <div id="wifiPanel">
+    <div class="row" style="margin-bottom:8px">
+      <span id="wifiInfo" style="font-size:12px"></span>
+    </div>
+    <div class="row">
+      <input type="text" id="wSsid" placeholder="Home Wi-Fi SSID" maxlength="32">
+      <input type="password" id="wPass" placeholder="Password (min 8 chars)" maxlength="63">
+      <button class="btn" onclick="saveWifi()">Save STA</button>
+      <button class="btn btn-del" onclick="clearWifi()">Clear (AP Only)</button>
+    </div>
+  </div>
+  <div id="toast"></div>
+</div>
+
+<div class="card">
+  <div id="drop" onclick="document.getElementById('fileIn').click()">
+    Drop <b>.prg / .d64 / .d81 / .t64 / .crt</b> files here or <u>click to upload</u>
+    <input type="file" id="fileIn" multiple style="display:none" onchange="uploadFiles(this.files)">
+  </div>
+  <div id="progWrap">
+    <div id="progBar"><div id="progFill"></div></div>
+    <div id="progTxt"></div>
+  </div>
+</div>
+
+<div class="card" style="overflow-x:auto">
+  <table>
+    <thead><tr><th>Name</th><th class="sz">Size</th><th class="act">Actions</th></tr></thead>
+    <tbody id="list"></tbody>
+  </table>
+</div>
+</div>
+<script>
+let curDir='/sdcard';
+function msg(t,err){const e=document.getElementById('toast');e.style.color=err?'var(--warn)':'var(--acc)';e.textContent=t;}
+function fmtSize(n){if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';return (n/1048576).toFixed(2)+' MB';}
+function extTag(name,isDir){if(isDir)return ['DIR','dir'];const i=name.lastIndexOf('.');const e=i>0?name.slice(i+1).toUpperCase():'FILE';return [e,e==='CRT'?'crt':e==='T64'?'t64':''];}
+function joinPath(d,n){return (d==='/'?'':d)+'/'+n;}
+
+async function loadDir(dir){
+  try{
+    const r=await fetch('/api/list?dir='+encodeURIComponent(dir));
+    const j=await r.json();
+    if(!r.ok){msg(j.error||'Error reading directory',true);return;}
+    curDir=j.dir;
+    document.getElementById('curPath').textContent=curDir;
+    document.getElementById('upBtn').disabled=(curDir==='/sdcard');
+    const tb=document.getElementById('list');
+    tb.textContent='';
+    if(!j.entries.length){
+      const tr=document.createElement('tr'),td=document.createElement('td');
+      td.colSpan=3;td.textContent='Directory is empty';tr.appendChild(td);tb.appendChild(tr);return;
+    }
+    for(const it of j.entries){
+      const tr=document.createElement('tr');
+      const tdN=document.createElement('td'),tdS=document.createElement('td'),tdA=document.createElement('td');
+      tdS.className='sz';tdA.className='act';
+      const [tg,cls]=extTag(it.name,it.isDir);
+      const sp=document.createElement('span');sp.className='tag '+cls;sp.textContent=tg;tdN.appendChild(sp);
+      const full=joinPath(curDir,it.name);
+      const a=document.createElement('a');a.className='name';a.textContent=it.name;
+      if(it.isDir){a.href='#';a.onclick=(ev)=>{ev.preventDefault();loadDir(full);};tdS.textContent='-';}
+      else{a.href='/api/download?path='+encodeURIComponent(full);tdS.textContent=fmtSize(it.size);}
+      tdN.appendChild(a);
+      if(!it.isDir){
+        const dl=document.createElement('a');dl.className='btn';dl.textContent='DL';
+        dl.href='/api/download?path='+encodeURIComponent(full);dl.style.marginRight='4px';tdA.appendChild(dl);
+      }
+      const rn=document.createElement('button');rn.className='btn';rn.textContent='Ren';rn.style.marginRight='4px';
+      rn.onclick=()=>renameItem(it.name);tdA.appendChild(rn);
+      const rm=document.createElement('button');rm.className='btn btn-del';rm.textContent='Del';
+      rm.onclick=()=>deleteItem(full,it.name,it.isDir);tdA.appendChild(rm);
+      tr.appendChild(tdN);tr.appendChild(tdS);tr.appendChild(tdA);tb.appendChild(tr);
+    }
+  }catch(e){msg('Connection error: '+e,true);}
+}
+function goUp(){if(curDir==='/sdcard')return;const i=curDir.lastIndexOf('/');loadDir(i>0?curDir.slice(0,i):'/sdcard');}
+async function mkFolder(){
+  const n=prompt('New folder name:');if(!n||!n.trim())return;
+  const r=await fetch('/api/mkdir?dir='+encodeURIComponent(curDir)+'&name='+encodeURIComponent(n.trim()),{method:'POST'});
+  const j=await r.json();if(!r.ok){msg(j.error||'mkdir failed',true);return;}
+  msg('Created folder '+n.trim());loadDir(curDir);
+}
+async function renameItem(oldName){
+  const n=prompt('New name:',oldName);if(!n||!n.trim()||n.trim()===oldName)return;
+  const r=await fetch('/api/rename?from='+encodeURIComponent(joinPath(curDir,oldName))+'&to='+encodeURIComponent(joinPath(curDir,n.trim())),{method:'POST'});
+  const j=await r.json();if(!r.ok){msg(j.error||'Rename failed',true);return;}
+  msg('Renamed to '+n.trim());loadDir(curDir);
+}
+async function deleteItem(full,name,isDir){
+  if(!confirm((isDir?'Delete empty folder ':'Delete ')+name+'?'))return;
+  const r=await fetch('/api/delete?path='+encodeURIComponent(full),{method:'POST'});
+  const j=await r.json();if(!r.ok){msg(j.error||'Delete failed',true);return;}
+  msg('Deleted '+name);loadDir(curDir);
+}
+function uploadOne(file,idx,total){
+  return new Promise((res,rej)=>{
+    const x=new XMLHttpRequest();
+    x.open('POST','/api/upload?dir='+encodeURIComponent(curDir)+'&name='+encodeURIComponent(file.name));
+    x.upload.onprogress=(ev)=>{
+      if(ev.lengthComputable){
+        const pct=Math.round((ev.loaded/ev.total)*100);
+        document.getElementById('progFill').style.width=pct+'%';
+        document.getElementById('progTxt').textContent=`Uploading (${idx}/${total}): ${file.name} (${pct}%)`;
+      }
+    };
+    x.onload=()=>{if(x.status>=200&&x.status<300)res();else rej(x.responseText||('HTTP '+x.status));};
+    x.onerror=()=>rej('Network error');
+    x.send(file);
+  });
+}
+async function uploadFiles(files){
+  if(!files||!files.length)return;
+  const pw=document.getElementById('progWrap');pw.style.display='block';
+  let ok=0;
+  for(let i=0;i<files.length;++i){
+    try{await uploadOne(files[i],i+1,files.length);++ok;}
+    catch(e){msg('Upload failed: '+e,true);}
+  }
+  document.getElementById('fileIn').value='';
+  pw.style.display='none';
+  if(ok)msg('Uploaded '+ok+' file(s)');
+  loadDir(curDir);
+}
+const drp=document.getElementById('drop');
+drp.ondragover=(e)=>{e.preventDefault();drp.classList.add('over');};
+drp.ondragleave=()=>drp.classList.remove('over');
+drp.ondrop=(e)=>{e.preventDefault();drp.classList.remove('over');uploadFiles(e.dataTransfer.files);};
+
+async function toggleWifi(){
+  const p=document.getElementById('wifiPanel');
+  const show=p.style.display!=='block';p.style.display=show?'block':'none';
+  if(show){
+    const r=await fetch('/api/wifi');const j=await r.json();
+    document.getElementById('wSsid').value=j.savedSsid||'';
+    document.getElementById('wifiInfo').textContent='Active: '+j.mode+' | Saved STA SSID: '+(j.savedSsid||'(none, AP only)');
+  }
+}
+async function saveWifi(){
+  const s=document.getElementById('wSsid').value.trim(),p=document.getElementById('wPass').value;
+  if(!s){msg('Enter an SSID',true);return;}
+  const r=await fetch('/api/wifi?ssid='+encodeURIComponent(s)+'&pass='+encodeURIComponent(p),{method:'POST'});
+  const j=await r.json();if(!r.ok){msg(j.error||'Save failed',true);return;}
+  msg('Saved Wi-Fi STA ('+s+'). Restart Wi-Fi from OSD to connect.');
+}
+async function clearWifi(){
+  const r=await fetch('/api/wifi?clear=1',{method:'POST'});
+  if(r.ok){document.getElementById('wSsid').value='';document.getElementById('wPass').value='';msg('Cleared STA credentials (AP mode C64-VGA32 only).');}
+}
+(async()=>{
+  const r=await fetch('/api/wifi');const j=await r.json();
+  loadDir(j.defaultDir||'/sdcard');
+})();
+</script>
+</body>
+</html>
+)HTML";
+
+/* =========================================================================
+ * Thread-Safe Status Helpers
+ * ========================================================================= */
+static void ensure_status_mutex(void)
+{
+    if (!s_statusMutex) {
+        s_statusMutex = xSemaphoreCreateMutex();
+    }
+}
+
+static void status_set_action(const char * action)
+{
+    ensure_status_mutex();
+    if (s_statusMutex) xSemaphoreTake(s_statusMutex, portMAX_DELAY);
+    snprintf(s_status.lastAction, sizeof(s_status.lastAction), "%s", action ? action : "");
+    ++s_status.revision;
+    if (s_statusMutex) xSemaphoreGive(s_statusMutex);
+}
+
+static void status_update(WifiFilemanState st, const char * mode, const char * ssid,
+                          const char * passHint, const char * ip, const char * action)
+{
+    ensure_status_mutex();
+    if (s_statusMutex) xSemaphoreTake(s_statusMutex, portMAX_DELAY);
+    s_status.state = st;
+    if (mode)     snprintf(s_status.modeStr, sizeof(s_status.modeStr), "%s", mode);
+    if (ssid)     snprintf(s_status.ssid, sizeof(s_status.ssid), "%s", ssid);
+    if (passHint) snprintf(s_status.passHint, sizeof(s_status.passHint), "%s", passHint);
+    if (ip)       snprintf(s_status.ipStr, sizeof(s_status.ipStr), "%s", ip);
+    if (action)   snprintf(s_status.lastAction, sizeof(s_status.lastAction), "%s", action);
+    ++s_status.revision;
+    if (s_statusMutex) xSemaphoreGive(s_statusMutex);
+}
+
+/* =========================================================================
+ * Path, URL & JSON Helpers
+ * ========================================================================= */
+static int hex_val(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void url_decode_in_place(char * s)
+{
+    char * dst = s;
+    for (const char * src = s; *src; ++src) {
+        if (*src == '%' && src[1] && src[2]) {
+            const int hi = hex_val(src[1]);
+            const int lo = hex_val(src[2]);
+            if (hi >= 0 && lo >= 0) {
+                *dst++ = (char)((hi << 4) | lo);
+                src += 2;
+                continue;
+            }
+        }
+        *dst++ = *src;
+    }
+    *dst = '\0';
+}
+
+static bool get_query_param(httpd_req_t * req, const char * key, char * out, size_t outCap)
+{
+    if (!out || outCap == 0) return false;
+    out[0] = '\0';
+    const size_t qLen = httpd_req_get_url_query_len(req);
+    if (qLen == 0 || qLen >= 1024) return false;
+
+    char * qBuf = static_cast<char *>(malloc(qLen + 1));
+    if (!qBuf) return false;
+    bool ok = false;
+    if (httpd_req_get_url_query_str(req, qBuf, qLen + 1) == ESP_OK &&
+        httpd_query_key_value(qBuf, key, out, outCap) == ESP_OK) {
+        url_decode_in_place(out);
+        ok = true;
+    }
+    free(qBuf);
+    return ok;
+}
+
+static bool is_safe_sdcard_path(const char * p)
+{
+    if (!p || strncmp(p, "/sdcard", 7) != 0) return false;
+    if (p[7] != '\0' && p[7] != '/') return false;
+    if (strstr(p, "//") != nullptr) return false;
+    const size_t len = strlen(p);
+    if (len >= 3 && strcmp(p + len - 3, "/..") == 0) return false;
+    if (strstr(p, "/../") != nullptr || strstr(p, "/./") != nullptr) return false;
+    if (len >= 2 && strcmp(p + len - 2, "/.") == 0) return false;
+    return true;
+}
+
+static bool is_safe_filename_component(const char * name)
+{
+    if (!name || name[0] == '\0' || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
+        return false;
+    }
+    for (const char * p = name; *p; ++p) {
+        if (*p == '/' || *p == '\\') return false;
+    }
+    return true;
+}
+
+static esp_err_t send_json_error(httpd_req_t * req, const char * statusCode, const char * msg)
+{
+    httpd_resp_set_status(req, statusCode);
+    httpd_resp_set_type(req, "application/json");
+    char buf[160];
+    snprintf(buf, sizeof(buf), "{\"error\":\"%.120s\"}", msg ? msg : "Error");
+    return httpd_resp_sendstr(req, buf);
+}
+
+static esp_err_t send_json_ok(httpd_req_t * req)
+{
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"ok\":true}");
+}
+
+static void send_json_escaped(httpd_req_t * req, const char * s)
+{
+    char chunk[128];
+    size_t pos = 0;
+    auto flush = [&]() {
+        if (pos > 0) {
+            httpd_resp_send_chunk(req, chunk, pos);
+            pos = 0;
+        }
+    };
+    auto push = [&](char c) {
+        if (pos >= sizeof(chunk) - 1) flush();
+        chunk[pos++] = c;
+    };
+    for (const uint8_t * p = reinterpret_cast<const uint8_t *>(s); *p; ++p) {
+        const uint8_t c = *p;
+        if (c == '"' || c == '\\') {
+            push('\\');
+            push((char)c);
+        } else if (c < 0x20) {
+            push(' ');
+        } else {
+            push((char)c);
+        }
+    }
+    flush();
+}
+
+/* =========================================================================
+ * NVS & /sdcard/wifi.txt Credentials
+ * ========================================================================= */
+static void load_sta_credentials(char * outSsid, size_t ssidCap, char * outPass, size_t passCap)
+{
+    outSsid[0] = '\0';
+    outPass[0] = '\0';
+
+    nvs_handle_t h;
+    if (nvs_open("c64wifi", NVS_READONLY, &h) == ESP_OK) {
+        size_t sLen = ssidCap;
+        size_t pLen = passCap;
+        nvs_get_str(h, "ssid", outSsid, &sLen);
+        nvs_get_str(h, "pass", outPass, &pLen);
+        nvs_close(h);
+    }
+
+    if (outSsid[0] != '\0') {
+        return;
+    }
+
+    /* Optional fallback: two-line /sdcard/wifi.txt (line 1 = SSID, line 2 = password) */
+    FILE * f = fopen("/sdcard/wifi.txt", "r");
+    if (!f) return;
+    if (fgets(outSsid, (int)ssidCap, f)) {
+        size_t n = strlen(outSsid);
+        while (n > 0 && (outSsid[n - 1] == '\r' || outSsid[n - 1] == '\n' || outSsid[n - 1] == ' ')) {
+            outSsid[--n] = '\0';
+        }
+    }
+    if (fgets(outPass, (int)passCap, f)) {
+        size_t n = strlen(outPass);
+        while (n > 0 && (outPass[n - 1] == '\r' || outPass[n - 1] == '\n')) {
+            outPass[--n] = '\0';
+        }
+    }
+    fclose(f);
+}
+
+static bool save_sta_credentials(const char * ssid, const char * pass)
+{
+    nvs_handle_t h;
+    if (nvs_open("c64wifi", NVS_READWRITE, &h) != ESP_OK) {
+        return false;
+    }
+    if (!ssid || ssid[0] == '\0') {
+        nvs_erase_key(h, "ssid");
+        nvs_erase_key(h, "pass");
+    } else {
+        nvs_set_str(h, "ssid", ssid);
+        nvs_set_str(h, "pass", pass ? pass : "");
+    }
+    nvs_commit(h);
+    nvs_close(h);
+    return true;
+}
+
+/* =========================================================================
+ * HTTP Endpoints
+ * ========================================================================= */
+static esp_err_t handle_index(httpd_req_t * req)
+{
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    return httpd_resp_send(req, kIndexHtml, HTTPD_RESP_USE_STRLEN);
+}
+
+struct DirListEntry {
+    char     name[256];
+    bool     isDir;
+    uint32_t size;
+};
+
+static int compare_dir_list(const void * a, const void * b)
+{
+    const DirListEntry * ea = static_cast<const DirListEntry *>(a);
+    const DirListEntry * eb = static_cast<const DirListEntry *>(b);
+    if (ea->isDir != eb->isDir) return ea->isDir ? -1 : 1;
+    return strcasecmp(ea->name, eb->name);
+}
+
+static esp_err_t handle_api_list(httpd_req_t * req)
+{
+    char dirPath[256];
+    if (!get_query_param(req, "dir", dirPath, sizeof(dirPath)) || dirPath[0] == '\0') {
+        snprintf(dirPath, sizeof(dirPath), "%s", s_defaultDir);
+    }
+    const size_t dlen = strlen(dirPath);
+    if (dlen > 7 && dirPath[dlen - 1] == '/') {
+        dirPath[dlen - 1] = '\0';
+    }
+    if (!is_safe_sdcard_path(dirPath)) {
+        return send_json_error(req, "400 Bad Request", "Invalid directory path");
+    }
+
+    DIR * dir = opendir(dirPath);
+    if (!dir) {
+        return send_json_error(req, "404 Not Found", "Directory not found");
+    }
+
+    constexpr int MAX_LIST = 256;
+    DirListEntry * items = static_cast<DirListEntry *>(
+        heap_caps_calloc(MAX_LIST, sizeof(DirListEntry), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+    );
+    if (!items) {
+        items = static_cast<DirListEntry *>(calloc(MAX_LIST, sizeof(DirListEntry)));
+    }
+    if (!items) {
+        closedir(dir);
+        return send_json_error(req, "500 Internal Server Error", "Out of memory");
+    }
+
+    int count = 0;
+    struct dirent * de;
+    char * full = static_cast<char *>(malloc(520));
+    while (full && (de = readdir(dir)) != nullptr && count < MAX_LIST) {
+        if (de->d_name[0] == '.') {
+            continue;
+        }
+        snprintf(full, 520, "%s/%s", dirPath, de->d_name);
+        struct stat st;
+        if (stat(full, &st) != 0) {
+            continue;
+        }
+        snprintf(items[count].name, sizeof(items[count].name), "%.255s", de->d_name);
+        items[count].isDir = S_ISDIR(st.st_mode);
+        items[count].size  = items[count].isDir ? 0u : (uint32_t)st.st_size;
+        ++count;
+    }
+    free(full);
+    closedir(dir);
+
+    if (count > 1) {
+        qsort(items, (size_t)count, sizeof(DirListEntry), compare_dir_list);
+    }
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr_chunk(req, "{\"dir\":\"");
+    send_json_escaped(req, dirPath);
+    httpd_resp_sendstr_chunk(req, "\",\"entries\":[");
+
+    char numBuf[32];
+    for (int i = 0; i < count; ++i) {
+        if (i > 0) httpd_resp_sendstr_chunk(req, ",");
+        httpd_resp_sendstr_chunk(req, "{\"name\":\"");
+        send_json_escaped(req, items[i].name);
+        snprintf(numBuf, sizeof(numBuf), "\",\"isDir\":%s,\"size\":%u}",
+                 items[i].isDir ? "true" : "false", (unsigned)items[i].size);
+        httpd_resp_sendstr_chunk(req, numBuf);
+    }
+
+    free(items);
+    httpd_resp_sendstr_chunk(req, "]}");
+    return httpd_resp_send_chunk(req, nullptr, 0);
+}
+
+static esp_err_t handle_api_upload(httpd_req_t * req)
+{
+    char dirPath[256], fileName[256];
+    if (!get_query_param(req, "dir", dirPath, sizeof(dirPath)) ||
+        !get_query_param(req, "name", fileName, sizeof(fileName))) {
+        return send_json_error(req, "400 Bad Request", "Missing dir or name");
+    }
+    if (!is_safe_sdcard_path(dirPath) || !is_safe_filename_component(fileName)) {
+        return send_json_error(req, "400 Bad Request", "Invalid target path");
+    }
+
+    char * fullPath = static_cast<char *>(malloc(520));
+    uint8_t * ioBuf = static_cast<uint8_t *>(malloc(IO_CHUNK_SIZE));
+    if (!fullPath || !ioBuf) {
+        free(fullPath);
+        free(ioBuf);
+        return send_json_error(req, "500 Internal Server Error", "Out of memory");
+    }
+    snprintf(fullPath, 520, "%s/%s", dirPath, fileName);
+
+    FILE * f = fopen(fullPath, "wb");
+    if (!f) {
+        free(fullPath);
+        free(ioBuf);
+        return send_json_error(req, "500 Internal Server Error", "Cannot open file for write");
+    }
+
+    size_t remaining = (size_t)req->content_len;
+    size_t written   = 0;
+    bool writeErr    = false;
+
+    while (remaining > 0) {
+        const size_t toRead = (remaining < IO_CHUNK_SIZE) ? remaining : IO_CHUNK_SIZE;
+        const int r = httpd_req_recv(req, reinterpret_cast<char *>(ioBuf), toRead);
+        if (r <= 0) {
+            if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
+            writeErr = true;
+            break;
+        }
+        if (fwrite(ioBuf, 1, (size_t)r, f) != (size_t)r) {
+            writeErr = true;
+            break;
+        }
+        remaining -= (size_t)r;
+        written   += (size_t)r;
+    }
+
+    fclose(f);
+    free(ioBuf);
+
+    if (writeErr) {
+        unlink(fullPath);
+        free(fullPath);
+        return send_json_error(req, "500 Internal Server Error", "Upload interrupted or SD write failed");
+    }
+    free(fullPath);
+
+    char action[41];
+    snprintf(action, sizeof(action), "Uploaded %.18s (%u KB)", fileName, (unsigned)((written + 1023u) / 1024u));
+    status_set_action(action);
+    ESP_LOGI(TAG, "%s", action);
+    return send_json_ok(req);
+}
+
+static esp_err_t handle_api_download(httpd_req_t * req)
+{
+    char path[384];
+    if (!get_query_param(req, "path", path, sizeof(path)) || !is_safe_sdcard_path(path)) {
+        return send_json_error(req, "400 Bad Request", "Invalid path");
+    }
+
+    FILE * f = fopen(path, "rb");
+    if (!f) {
+        return send_json_error(req, "404 Not Found", "File not found");
+    }
+
+    uint8_t * ioBuf = static_cast<uint8_t *>(malloc(IO_CHUNK_SIZE));
+    if (!ioBuf) {
+        fclose(f);
+        return send_json_error(req, "500 Internal Server Error", "Out of memory");
+    }
+
+    const char * base = strrchr(path, '/');
+    const char * fname = base ? (base + 1) : "download.bin";
+    char dispHdr[300];
+    snprintf(dispHdr, sizeof(dispHdr), "attachment; filename=\"%.255s\"", fname);
+    httpd_resp_set_type(req, "application/octet-stream");
+    httpd_resp_set_hdr(req, "Content-Disposition", dispHdr);
+
+    size_t n;
+    while ((n = fread(ioBuf, 1, IO_CHUNK_SIZE, f)) > 0) {
+        if (httpd_resp_send_chunk(req, reinterpret_cast<const char *>(ioBuf), n) != ESP_OK) {
+            break;
+        }
+    }
+    free(ioBuf);
+    fclose(f);
+
+    char action[41];
+    snprintf(action, sizeof(action), "Sent %.30s", fname);
+    status_set_action(action);
+    return httpd_resp_send_chunk(req, nullptr, 0);
+}
+
+static esp_err_t handle_api_mkdir(httpd_req_t * req)
+{
+    char dirPath[256], folderName[128];
+    if (!get_query_param(req, "dir", dirPath, sizeof(dirPath)) ||
+        !get_query_param(req, "name", folderName, sizeof(folderName))) {
+        return send_json_error(req, "400 Bad Request", "Missing dir or name");
+    }
+    if (!is_safe_sdcard_path(dirPath) || !is_safe_filename_component(folderName)) {
+        return send_json_error(req, "400 Bad Request", "Invalid folder path");
+    }
+    char fullPath[400];
+    snprintf(fullPath, sizeof(fullPath), "%s/%s", dirPath, folderName);
+    if (mkdir(fullPath, 0775) != 0) {
+        return send_json_error(req, "500 Internal Server Error", strerror(errno));
+    }
+    char action[41];
+    snprintf(action, sizeof(action), "Created dir %.26s", folderName);
+    status_set_action(action);
+    return send_json_ok(req);
+}
+
+static esp_err_t handle_api_rename(httpd_req_t * req)
+{
+    char fromPath[384], toPath[384];
+    if (!get_query_param(req, "from", fromPath, sizeof(fromPath)) ||
+        !get_query_param(req, "to", toPath, sizeof(toPath)) ||
+        !is_safe_sdcard_path(fromPath) || !is_safe_sdcard_path(toPath)) {
+        return send_json_error(req, "400 Bad Request", "Invalid path");
+    }
+    if (strcmp(fromPath, "/sdcard") == 0 || strcmp(toPath, "/sdcard") == 0) {
+        return send_json_error(req, "400 Bad Request", "Cannot rename root");
+    }
+    if (rename(fromPath, toPath) != 0) {
+        return send_json_error(req, "500 Internal Server Error", strerror(errno));
+    }
+    const char * base = strrchr(toPath, '/');
+    char action[41];
+    snprintf(action, sizeof(action), "Renamed -> %.28s", base ? (base + 1) : toPath);
+    status_set_action(action);
+    return send_json_ok(req);
+}
+
+static esp_err_t handle_api_delete(httpd_req_t * req)
+{
+    char path[384];
+    if (!get_query_param(req, "path", path, sizeof(path)) ||
+        !is_safe_sdcard_path(path) || strcmp(path, "/sdcard") == 0) {
+        return send_json_error(req, "400 Bad Request", "Invalid path");
+    }
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        return send_json_error(req, "404 Not Found", "Path not found");
+    }
+    const int rc = S_ISDIR(st.st_mode) ? rmdir(path) : unlink(path);
+    if (rc != 0) {
+        return send_json_error(req, "500 Internal Server Error", strerror(errno));
+    }
+    const char * base = strrchr(path, '/');
+    char action[41];
+    snprintf(action, sizeof(action), "Deleted %.30s", base ? (base + 1) : path);
+    status_set_action(action);
+    return send_json_ok(req);
+}
+
+static esp_err_t handle_api_wifi_get(httpd_req_t * req)
+{
+    char ssid[33], pass[65];
+    load_sta_credentials(ssid, sizeof(ssid), pass, sizeof(pass));
+
+    WifiFilemanStatus st;
+    wifi_fileman_get_status(&st);
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr_chunk(req, "{\"mode\":\"");
+    send_json_escaped(req, st.modeStr);
+    httpd_resp_sendstr_chunk(req, "\",\"defaultDir\":\"");
+    send_json_escaped(req, s_defaultDir);
+    httpd_resp_sendstr_chunk(req, "\",\"savedSsid\":\"");
+    send_json_escaped(req, ssid);
+    httpd_resp_sendstr_chunk(req, "\"}");
+    return httpd_resp_send_chunk(req, nullptr, 0);
+}
+
+static esp_err_t handle_api_wifi_post(httpd_req_t * req)
+{
+    char clr[8], ssid[33], pass[65];
+    if (get_query_param(req, "clear", clr, sizeof(clr)) && strcmp(clr, "1") == 0) {
+        save_sta_credentials("", "");
+        status_set_action("Cleared STA Wi-Fi credentials");
+        return send_json_ok(req);
+    }
+    if (!get_query_param(req, "ssid", ssid, sizeof(ssid)) || ssid[0] == '\0') {
+        return send_json_error(req, "400 Bad Request", "Missing ssid");
+    }
+    get_query_param(req, "pass", pass, sizeof(pass));
+    if (!save_sta_credentials(ssid, pass)) {
+        return send_json_error(req, "500 Internal Server Error", "Failed to save NVS");
+    }
+    char action[41];
+    snprintf(action, sizeof(action), "Saved STA SSID %.24s", ssid);
+    status_set_action(action);
+    return send_json_ok(req);
+}
+
+static bool start_http_server(void)
+{
+    if (s_httpd) {
+        return true;
+    }
+    httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    cfg.core_id          = 0;
+    cfg.stack_size       = 8192;
+    cfg.max_uri_handlers = 10;
+    cfg.lru_purge_enable = true;
+
+    if (httpd_start(&s_httpd, &cfg) != ESP_OK) {
+        s_httpd = nullptr;
+        return false;
+    }
+
+    static const httpd_uri_t uris[] = {
+        { "/",             HTTP_GET,  handle_index,         nullptr },
+        { "/api/list",     HTTP_GET,  handle_api_list,      nullptr },
+        { "/api/upload",   HTTP_POST, handle_api_upload,    nullptr },
+        { "/api/download", HTTP_GET,  handle_api_download,  nullptr },
+        { "/api/mkdir",    HTTP_POST, handle_api_mkdir,     nullptr },
+        { "/api/rename",   HTTP_POST, handle_api_rename,    nullptr },
+        { "/api/delete",   HTTP_POST, handle_api_delete,    nullptr },
+        { "/api/wifi",     HTTP_GET,  handle_api_wifi_get,  nullptr },
+        { "/api/wifi",     HTTP_POST, handle_api_wifi_post, nullptr },
+    };
+    for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); ++i) {
+        httpd_register_uri_handler(s_httpd, &uris[i]);
+    }
+    return true;
+}
+
+static void stop_http_server(void)
+{
+    if (s_httpd) {
+        httpd_stop(s_httpd);
+        s_httpd = nullptr;
+    }
+}
+
+/* =========================================================================
+ * Wi-Fi Stack Management (On-Demand, Core 0 Only)
+ * ========================================================================= */
+static void wifi_event_handler(void * arg, esp_event_base_t base, int32_t id, void * data)
+{
+    (void)arg;
+    if (!s_active) return;
+
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+        esp_wifi_connect();
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        if (s_status.state == WIFI_FM_CONNECTING_STA) {
+            if (s_staRetryCount < STA_MAX_RETRIES) {
+                s_staRetryCount = s_staRetryCount + 1;
+                esp_wifi_connect();
+            } else {
+                s_pendingApFallback = true;
+            }
+        }
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        const ip_event_got_ip_t * ev = static_cast<const ip_event_got_ip_t *>(data);
+        char ipBuf[20];
+        snprintf(ipBuf, sizeof(ipBuf), IPSTR, IP2STR(&ev->ip_info.ip));
+        status_update(WIFI_FM_RUNNING_STA, "Home Wi-Fi", nullptr, "(saved)", ipBuf, "Connected! Starting HTTP...");
+        s_pendingStaHttpd = true;
+    }
+}
+
+static bool start_softap_mode(const char * actionMsg)
+{
+    stop_http_server();
+    if (s_wifiInitialized) {
+        esp_wifi_stop();
+    }
+
+    wifi_config_t apCfg = {};
+    snprintf(reinterpret_cast<char *>(apCfg.ap.ssid), sizeof(apCfg.ap.ssid), "%s", SOFTAP_SSID);
+    snprintf(reinterpret_cast<char *>(apCfg.ap.password), sizeof(apCfg.ap.password), "%s", SOFTAP_PASS);
+    apCfg.ap.ssid_len       = (uint8_t)strlen(SOFTAP_SSID);
+    apCfg.ap.channel        = 6;
+    apCfg.ap.max_connection = 2;
+    apCfg.ap.authmode       = WIFI_AUTH_WPA_WPA2_PSK;
+
+    esp_err_t err = esp_wifi_set_mode(WIFI_MODE_AP);
+    if (err == ESP_OK) err = esp_wifi_set_config(WIFI_IF_AP, &apCfg);
+    if (err == ESP_OK) err = esp_wifi_start();
+    if (err != ESP_OK || !start_http_server()) {
+        status_update(WIFI_FM_ERROR, "Error", SOFTAP_SSID, SOFTAP_PASS, "0.0.0.0", "Failed to start AP/HTTP");
+        return false;
+    }
+
+    status_update(WIFI_FM_RUNNING_AP, "SoftAP", SOFTAP_SSID, SOFTAP_PASS, "192.168.4.1",
+                  actionMsg ? actionMsg : "AP ready! Open browser");
+    ESP_LOGI(TAG, "Wi-Fi SoftAP active: SSID=%s IP=192.168.4.1", SOFTAP_SSID);
+    return true;
+}
+
+extern "C" {
+
+bool wifi_fileman_start(const char * defaultDir, bool forceAp)
+{
+    if (s_active) {
+        wifi_fileman_stop();
+    }
+
+    ensure_status_mutex();
+    if (defaultDir && is_safe_sdcard_path(defaultDir)) {
+        snprintf(s_defaultDir, sizeof(s_defaultDir), "%s", defaultDir);
+    } else {
+        snprintf(s_defaultDir, sizeof(s_defaultDir), "/sdcard");
+    }
+
+    if (!s_netifInitialized) {
+        if (esp_netif_init() != ESP_OK) {
+            status_update(WIFI_FM_ERROR, "Error", "-", "-", "0.0.0.0", "esp_netif_init failed");
+            return false;
+        }
+        esp_err_t evErr = esp_event_loop_create_default();
+        if (evErr != ESP_OK && evErr != ESP_ERR_INVALID_STATE) {
+            status_update(WIFI_FM_ERROR, "Error", "-", "-", "0.0.0.0", "event_loop_create failed");
+            return false;
+        }
+        s_apNetif          = esp_netif_create_default_wifi_ap();
+        s_staNetif         = esp_netif_create_default_wifi_sta();
+        s_netifInitialized = true;
+    }
+
+    if (!s_handlersReg) {
+        esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_event_handler, nullptr, &s_wifiEvtInst);
+        esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &wifi_event_handler, nullptr, &s_ipEvtInst);
+        s_handlersReg = true;
+    }
+
+    wifi_init_config_t initCfg = WIFI_INIT_CONFIG_DEFAULT();
+    initCfg.nvs_enable         = 0; // Keep credentials in our explicit "c64wifi" NVS namespace
+    if (esp_wifi_init(&initCfg) != ESP_OK) {
+        status_update(WIFI_FM_ERROR, "Error", "-", "-", "0.0.0.0", "esp_wifi_init failed (low RAM?)");
+        return false;
+    }
+    s_wifiInitialized   = true;
+    s_active            = true;
+    s_pendingStaHttpd   = false;
+    s_pendingApFallback = false;
+    s_staRetryCount     = 0;
+
+    char staSsid[33], staPass[65];
+    load_sta_credentials(staSsid, sizeof(staSsid), staPass, sizeof(staPass));
+
+    if (!forceAp && staSsid[0] != '\0') {
+        wifi_config_t staCfg = {};
+        /* Wi-Fi SSID (32) / password (64) fields need not be NUL-terminated when full-length */
+        memcpy(staCfg.sta.ssid, staSsid, strnlen(staSsid, sizeof(staCfg.sta.ssid)));
+        memcpy(staCfg.sta.password, staPass, strnlen(staPass, sizeof(staCfg.sta.password)));
+        staCfg.sta.threshold.authmode = (staPass[0] != '\0') ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+
+        if (esp_wifi_set_mode(WIFI_MODE_STA) == ESP_OK &&
+            esp_wifi_set_config(WIFI_IF_STA, &staCfg) == ESP_OK &&
+            esp_wifi_start() == ESP_OK) {
+            s_staStartUs = esp_timer_get_time();
+            status_update(WIFI_FM_CONNECTING_STA, "Connecting...", staSsid, "(saved)", "waiting...",
+                          "Joining home Wi-Fi (10s max)");
+            ESP_LOGI(TAG, "Connecting STA to \"%s\"...", staSsid);
+            return true;
+        }
+    }
+
+    return start_softap_mode("AP ready! Open browser");
+}
+
+void wifi_fileman_stop(void)
+{
+    if (!s_active && !s_wifiInitialized && !s_httpd) {
+        return;
+    }
+    s_active            = false;
+    s_pendingStaHttpd   = false;
+    s_pendingApFallback = false;
+    stop_http_server();
+
+    if (s_wifiInitialized) {
+        esp_wifi_stop();
+        esp_wifi_deinit();
+        s_wifiInitialized = false;
+    }
+    if (s_handlersReg) {
+        esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, s_wifiEvtInst);
+        esp_event_handler_instance_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, s_ipEvtInst);
+        s_wifiEvtInst = nullptr;
+        s_ipEvtInst   = nullptr;
+        s_handlersReg = false;
+    }
+    status_update(WIFI_FM_OFF, "OFF", "-", "-", "-", "Wi-Fi stopped");
+    ESP_LOGI(TAG, "Wi-Fi File Manager stopped");
+}
+
+bool wifi_fileman_is_active(void)
+{
+    return s_active;
+}
+
+void wifi_fileman_poll(void)
+{
+    if (!s_active) {
+        return;
+    }
+    if (s_pendingStaHttpd) {
+        s_pendingStaHttpd = false;
+        if (start_http_server()) {
+            status_update(WIFI_FM_RUNNING_STA, "Home Wi-Fi", nullptr, "(saved)", nullptr,
+                          "HTTP ready! Open browser");
+            ESP_LOGI(TAG, "Wi-Fi STA HTTP server ready at http://%s/", s_status.ipStr);
+        } else {
+            status_update(WIFI_FM_ERROR, "Error", nullptr, nullptr, nullptr, "HTTP start failed");
+        }
+        return;
+    }
+    if (s_status.state == WIFI_FM_CONNECTING_STA) {
+        if (s_pendingApFallback || (esp_timer_get_time() - s_staStartUs) >= STA_TIMEOUT_US) {
+            s_pendingApFallback = false;
+            ESP_LOGW(TAG, "STA connection failed/timed out, switching to SoftAP");
+            start_softap_mode("STA failed -> SoftAP active");
+        }
+    }
+}
+
+void wifi_fileman_get_status(WifiFilemanStatus * out)
+{
+    if (!out) return;
+    ensure_status_mutex();
+    if (s_statusMutex) xSemaphoreTake(s_statusMutex, portMAX_DELAY);
+    memcpy(out, &s_status, sizeof(WifiFilemanStatus));
+    if (s_statusMutex) xSemaphoreGive(s_statusMutex);
+}
+
+} // extern "C"
