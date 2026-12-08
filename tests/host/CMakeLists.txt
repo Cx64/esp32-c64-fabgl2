@@ -20,6 +20,7 @@ add_executable(test_c64_host
     "${MAIN_DIR}/vic.cpp"
     "${MAIN_DIR}/cartridge.cpp"
     "${MAIN_DIR}/savestate.cpp"
+    "${MAIN_DIR}/screenshot.cpp"
     "${MAIN_DIR}/disk_writer.cpp"
     "${MAIN_DIR}/mouse_emu.cpp"
     "${MAIN_DIR}/reSID/reSID.cpp"

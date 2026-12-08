@@ -8,6 +8,7 @@ idf_component_register(
         "c64_fabgl_bridge.cpp"
         "cartridge.cpp"
         "savestate.cpp"
+        "screenshot.cpp"
         "disk_writer.cpp"
         "mouse_emu.cpp"
         "wifi_fileman.cpp"

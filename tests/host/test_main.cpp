@@ -22,6 +22,7 @@
 #include "c64_palettes.h"
 #include "c64_fabgl_bridge.h"
 #include "savestate.h"
+#include "screenshot.h"
 
 void SND_Process(void * stream, int len);
 
@@ -1478,6 +1479,88 @@ static bool test_palettes_sid_model_volume_and_warp(void)
     return true;
 }
 
+/* =========================================================================
+ * Test 16: Pixel-perfect 4-bit indexed BMP screenshot writer
+ * ========================================================================= */
+static bool test_screenshot_bmp4_pixel_perfect(void)
+{
+    uint8_t * fb = static_cast<uint8_t *>(calloc(1, 32000u));
+    TEST_ASSERT(fb != nullptr);
+    for (int y = 0; y < 200; ++y) {
+        for (int j = 0; j < 160; ++j) {
+            const uint8_t pxL = (uint8_t)((y + j) & 0x0Fu);
+            const uint8_t pxR = (uint8_t)((y + j + 1) & 0x0Fu);
+            fb[y * 160 + j] = (uint8_t)(pxL | (pxR << 4));
+        }
+    }
+    /* Known markers on top row y=0 (Red=2 left, Yellow=7 right -> 0x72)
+     * and bottom row y=199 (LightBlue=14 left, Blue=6 right -> 0x6E) */
+    fb[0]           = 0x72;
+    fb[199 * 160]   = 0x6E;
+
+    /* Clean any leftover test BMP files first */
+    unlink("/tmp/Turrican_II_0001.bmp");
+    unlink("/tmp/Turrican_II_0002.bmp");
+
+    char path1[256] = {};
+    TEST_ASSERT(screenshot_build_next_path("/tmp", "Turrican II.d81", path1, sizeof(path1)));
+    TEST_ASSERT(strcmp(path1, "/tmp/Turrican_II_0001.bmp") == 0);
+
+    TEST_ASSERT(screenshot_save_bmp4(path1, fb, 320, 200, C64_PAL_COLODORE));
+    free(fb);
+
+    FILE * f = fopen(path1, "rb");
+    TEST_ASSERT(f != nullptr);
+    TEST_ASSERT(fseek(f, 0, SEEK_END) == 0);
+    const long fsz = ftell(f);
+    TEST_ASSERT_EQ(fsz, 32118L);
+    TEST_ASSERT(fseek(f, 0, SEEK_SET) == 0);
+    uint8_t * bmp = static_cast<uint8_t *>(malloc((size_t)fsz));
+    TEST_ASSERT(bmp != nullptr);
+    TEST_ASSERT_EQ(fread(bmp, 1, (size_t)fsz, f), (size_t)fsz);
+    fclose(f);
+
+    /* Verify BITMAPFILEHEADER & BITMAPINFOHEADER */
+    TEST_ASSERT_EQ(bmp[0], 'B');
+    TEST_ASSERT_EQ(bmp[1], 'M');
+    const uint32_t bfSize    = (uint32_t)bmp[2] | ((uint32_t)bmp[3] << 8) | ((uint32_t)bmp[4] << 16) | ((uint32_t)bmp[5] << 24);
+    const uint32_t bfOffBits = (uint32_t)bmp[10] | ((uint32_t)bmp[11] << 8) | ((uint32_t)bmp[12] << 16) | ((uint32_t)bmp[13] << 24);
+    const uint32_t biWidth   = (uint32_t)bmp[18] | ((uint32_t)bmp[19] << 8) | ((uint32_t)bmp[20] << 16) | ((uint32_t)bmp[21] << 24);
+    const uint32_t biHeight  = (uint32_t)bmp[22] | ((uint32_t)bmp[23] << 8) | ((uint32_t)bmp[24] << 16) | ((uint32_t)bmp[25] << 24);
+    const uint16_t biBpp     = (uint16_t)(bmp[28] | (bmp[29] << 8));
+    const uint32_t biComp    = (uint32_t)bmp[30] | ((uint32_t)bmp[31] << 8) | ((uint32_t)bmp[32] << 16) | ((uint32_t)bmp[33] << 24);
+    const uint32_t biSizeImg = (uint32_t)bmp[34] | ((uint32_t)bmp[35] << 8) | ((uint32_t)bmp[36] << 16) | ((uint32_t)bmp[37] << 24);
+    const uint32_t biClrUsed = (uint32_t)bmp[46] | ((uint32_t)bmp[47] << 8) | ((uint32_t)bmp[48] << 16) | ((uint32_t)bmp[49] << 24);
+    TEST_ASSERT_EQ(bfSize, 32118u);
+    TEST_ASSERT_EQ(bfOffBits, 118u);
+    TEST_ASSERT_EQ(biWidth, 320u);
+    TEST_ASSERT_EQ(biHeight, 200u);
+    TEST_ASSERT_EQ(biBpp, 4u);
+    TEST_ASSERT_EQ(biComp, 0u);
+    TEST_ASSERT_EQ(biSizeImg, 32000u);
+    TEST_ASSERT_EQ(biClrUsed, 16u);
+
+    /* Palette entry 2 (Colodore Red {129, 51, 56}) stored in BGRA = {56, 51, 129, 0} */
+    const size_t pal2Off = 54u + 2u * 4u;
+    TEST_ASSERT_EQ(bmp[pal2Off + 0], kC64PalettesRGB888[C64_PAL_COLODORE][2][2]); // B
+    TEST_ASSERT_EQ(bmp[pal2Off + 1], kC64PalettesRGB888[C64_PAL_COLODORE][2][1]); // G
+    TEST_ASSERT_EQ(bmp[pal2Off + 2], kC64PalettesRGB888[C64_PAL_COLODORE][2][0]); // R
+    TEST_ASSERT_EQ(bmp[pal2Off + 3], 0);
+
+    /* Bottom-up pixel layout + high-nibble-left BMP order */
+    TEST_ASSERT_EQ(bmp[118], 0xE6);               // y=199, left=14, right=6
+    TEST_ASSERT_EQ(bmp[118 + 199 * 160], 0x27);   // y=0,   left=2,  right=7
+    free(bmp);
+
+    /* Second build_next_path increments to _0002.bmp while _0001.bmp exists */
+    char path2[256] = {};
+    TEST_ASSERT(screenshot_build_next_path("/tmp", "Turrican II.d81", path2, sizeof(path2)));
+    TEST_ASSERT(strcmp(path2, "/tmp/Turrican_II_0002.bmp") == 0);
+
+    unlink(path1);
+    return true;
+}
+
 struct TestCase {
     const char * name;
     bool (*fn)(void);
@@ -1501,6 +1584,7 @@ int main(void)
         { "disk_writeback_d64_d81_and_save",    test_disk_writeback_d64_d81_and_kernal_save },
         { "mouse_1351_paddle_and_joystick_emu", test_mouse_1351_paddle_and_joystick_emu },
         { "palettes_sid_model_volume_and_warp", test_palettes_sid_model_volume_and_warp },
+        { "screenshot_bmp4_pixel_perfect",      test_screenshot_bmp4_pixel_perfect },
     };
 
     const int total = (int)(sizeof(tests) / sizeof(tests[0]));

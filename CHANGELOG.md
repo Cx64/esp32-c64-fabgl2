@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and firmware versioning is tracked in [`version.txt`](version.txt).
 
+## [0.14] - 2026-12-08
+
+### Added
+- **Pixel-Perfect Screenshots to MicroSD** ([`main/screenshot.h`](main/screenshot.h) / [`main/screenshot.cpp`](main/screenshot.cpp)):
+  - Captures the 4-bit `320×200` indexed SRAM framebuffer (`s_packedScanlines`) directly into compact 32,118-byte 4-bpp uncompressed **`.bmp`** images under `/sdcard/screenshots/` (`<game>_0001.bmp` auto-incremented), paired with the full 24-bit RGB888 color table of the active palette (`Colodore`, `Pepto`, `VICE`, `Green CRT`, `Amber CRT`).
+  - Triggered via **`F1`** (`F1:Snp`) inside the `F12` OSD menu or **`PrintScreen`** / **`Left Alt + F1`** during emulation, executed safely between frames on `main_task` with zero heap spikes.
+
+### Changed
+- Updated [`ROADMAP.md`](ROADMAP.md), [`README.md`](README.md), [`main/CMakeLists.txt`](main/CMakeLists.txt), and Level 1 host tests (`16/16` passing with ASan/UBSan in [`tests/host/test_main.cpp`](tests/host/test_main.cpp)) for `v0.14`.
+
 ## [0.13] - 2026-12-08
 
 ### Added

@@ -41,6 +41,7 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 | **`Left Alt + F5`** | Quick Save Snapshot (Slot 1, `/sdcard/saves/`) |
 | **`Left Alt + F9`** | Quick Load Snapshot (Slot 1, `/sdcard/saves/`) |
 | **`Left Alt + W`** | Toggle Warp / Turbo Mode (uncapped speed) |
+| **`PrintScreen`** / **`Left Alt + F1`** | Save pixel-perfect 4-bit `.bmp` Screenshot (`/sdcard/screenshots/`) |
 | **`F1` – `F8`** | C64 Function keys `F1` – `F8` |
 | **`Esc`** | `RUN/STOP` |
 | **`Tab`** | C64 `CTRL` key |
@@ -61,6 +62,7 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 | **`Left` / `Right` / `PgUp` / `PgDn`** | Jump 10 items |
 | **`Enter`** | Open folder or `.d64`/`.d81`/`.t64` image / mount `.crt` / load and run `.prg` |
 | **`Backspace`** | Go back to parent folder / exit `.d64`/`.d81`/`.t64` view |
+| **`F1`** | Capture clean pixel-perfect `.bmp` Screenshot to `/sdcard/screenshots/` |
 | **`F2`** | Open **Settings** menu (`Palette`, `SID 6581/8580`, `Volume/Mute`, `Warp`, `Mouse Port 1`, `PS/2↔BLE`, `Kbd`, `VGA`, `Joy`, `Perf`) |
 | **`F3`** | Open **Save States** manager (4 per-game MicroSD slots: Save/Load/Delete) |
 | **`F4`** | Toggle Input Mode (**`PS/2`** ↔ **`BLE`** Wireless, persisted in NVS, reboots) |
@@ -74,6 +76,7 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 | **`Left Alt + F5`** | Quick Save Snapshot (Slot 1, `/sdcard/saves/`) |
 | **`Left Alt + F9`** | Quick Load Snapshot (Slot 1, `/sdcard/saves/`) |
 | **`Left Alt + W`** | Toggle Warp / Turbo Mode (uncapped speed) |
+| **`PrintScreen`** / **`Left Alt + F1`** | Save pixel-perfect 4-bit `.bmp` Screenshot (`/sdcard/screenshots/`) |
 | **`Esc` / `F12`** | Close OSD |
 
 ## MicroSD Card Setup
@@ -123,7 +126,7 @@ idf.py -p /dev/ttyACM0 flash monitor
 
 A three-level automated test suite is included via [`scripts/test.sh`](scripts/test.sh):
 
-- **Level 1 (`--host`)**: Compiles the real C64 core (`cpu`, `vic`, `pla`, `cia1`/`2`, `cartridge`, `savestate`, `disk_writer`, `mouse_emu`, `reSID`, `c64_palettes`, `c64_media_utils`, `wifi_fileman_utils`) natively on Linux with **ASan/UBSan** (`tests/host/`) and runs unit/regression tests covering cold boot to `READY.`, 6510/PLA banking, CIA1 timers & joysticks, VIC-II multi-sprite & top-border collisions, all 7 `.crt` mappers + Ultimax, `.d64` / `.d81` disk read & write-back + Kernal `SAVE`, `.t64` tape extraction, CRC32 save states, Commodore 1351/Paddle/Joystick mouse emulation, video palettes, `MOS6581`/`MOS8580` audio synthesis & scaling, and URL/path security + JSON escaping.
+- **Level 1 (`--host`)**: Compiles the real C64 core (`cpu`, `vic`, `pla`, `cia1`/`2`, `cartridge`, `savestate`, `screenshot`, `disk_writer`, `mouse_emu`, `reSID`, `c64_palettes`, `c64_media_utils`, `wifi_fileman_utils`) natively on Linux with **ASan/UBSan** (`tests/host/`) and runs unit/regression tests covering cold boot to `READY.`, 6510/PLA banking, CIA1 timers & joysticks, VIC-II multi-sprite & top-border collisions, all 7 `.crt` mappers + Ultimax, `.d64` / `.d81` disk read & write-back + Kernal `SAVE`, `.t64` tape extraction, CRC32 save states, 4-bit `.bmp` screenshots, Commodore 1351/Paddle/Joystick mouse emulation, video palettes, `MOS6581`/`MOS8580` audio synthesis & scaling, and URL/path security + JSON escaping.
 - **Level 2 (`--firmware`)**: Runs `idf.py build` and executes [`tools/check_build.py`](tools/check_build.py) to verify version consistency (`version.txt` ↔ `esp_app_desc`), Flash/IRAM/DRAM headroom budgets, critical `sdkconfig` flags, and static TTGO VGA32 hardware constraints.
 - **Level 3 (`--hil [PORT]`)**: Resets the connected TTGO VGA32 board over USB serial via [`tests/hil/smoke_test.py`](tests/hil/smoke_test.py) and verifies boot version, PSRAM OK, MicroSD mount, Core-1 isolated `Bridge ready:` banner, single boot, and zero panics/watchdogs.
 
@@ -165,6 +168,7 @@ The firmware version is tracked in [`version.txt`](version.txt), which ESP-IDF a
 - [`main/disk_writer.h`](main/disk_writer.h) / [`main/disk_writer.cpp`](main/disk_writer.cpp) — Portable `.D64`/`.D81` BAM/directory write-back, scratch, and MicroSD `SAVE` helper
 - [`main/mouse_emu.h`](main/mouse_emu.h) / [`main/mouse_emu.cpp`](main/mouse_emu.cpp) — Portable Commodore 1351 (`POTX`/`POTY`), Paddle, and Mouse-to-Joystick emulator
 - [`main/savestate.h`](main/savestate.h) / [`main/savestate.cpp`](main/savestate.cpp) — Portable CRC32-validated C64 save-state snapshot engine
+- [`main/screenshot.h`](main/screenshot.h) / [`main/screenshot.cpp`](main/screenshot.cpp) — Portable 4-bit indexed `.bmp` screenshot writer (`/sdcard/screenshots/`)
 - [`main/wifi_fileman.h`](main/wifi_fileman.h) / [`main/wifi_fileman.cpp`](main/wifi_fileman.cpp) — On-demand Core-0 Wi-Fi AP/STA + `esp_http_server` SD card web file manager
 - [`main/go.cpp`](main/go.cpp) — Dual-core task orchestration (`CPU0` I/O & audio task alongside C64 main loop)
 - [`main/emuapi.cpp`](main/emuapi.cpp) — Emulator hardware abstraction layer adapted to the FabGL2 bridge

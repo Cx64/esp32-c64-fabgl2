@@ -44,6 +44,7 @@ extern "C" {
 #include "cartridge.h"
 #include "mouse_emu.h"
 #include "savestate.h"
+#include "screenshot.h"
 #include "wifi_fileman.h"
 #include "c64_media_utils.h"
 #include "disk_writer.h"
@@ -180,6 +181,7 @@ static bool          s_prevCtrlAltDel     = false;
 static bool          s_prevQuickSave      = false;
 static bool          s_prevQuickLoad      = false;
 static bool          s_prevWarpToggle     = false;
+static bool          s_prevScreenshot     = false;
 
 static int           s_stateSlot          = 0;
 static volatile int  s_stateReqOp         = 0; // 0=none, 1=save, 2=load, 3=delete
@@ -1314,15 +1316,15 @@ static void render_osd_menu(void)
         const int bleDev = fabgl::BLEHIDHost::connectedDevices();
         s_lastBleConnCount = bleDev;
         if (cart_is_loaded()) {
-            snprintf(inLine, sizeof(inLine), "F2:Cfg F3:Sav F4:BLE%d F5:Unp F6:WF7:Ej", bleDev);
+            snprintf(inLine, sizeof(inLine), "F1:Snp F2:Cfg F3:Sav F4:BL%d F5:U F6:W", bleDev);
         } else {
-            snprintf(inLine, sizeof(inLine), "F2:Cfg F3:Sav F4:BLE(%d) F5:Unp F6:WiFi", bleDev);
+            snprintf(inLine, sizeof(inLine), "F1:Snp F2:Cfg F3:Sav F4:BL%d F5:Unp F6:WF", bleDev);
         }
     } else {
         if (cart_is_loaded()) {
-            snprintf(inLine, sizeof(inLine), "F2:Cfg F3:Sav F4:PS2 F6:WiFi F7:EjCRT");
+            snprintf(inLine, sizeof(inLine), "F1:Snp F2:Cfg F3:Sav F4:PS2 F6:WF F7:Ej");
         } else {
-            snprintf(inLine, sizeof(inLine), "F2:Cfg F3:Sav F4:PS2 F6:WiFi ENT:Load");
+            snprintf(inLine, sizeof(inLine), "F1:Snp F2:Cfg F3:Sav F4:PS2 F6:WiFi");
         }
     }
     osd_print(1, 22, inLine, 13, 6);
@@ -1824,6 +1826,10 @@ static void handle_osd_input(fabgl::Keyboard * kb)
 
     fabgl::VirtualKeyItem item;
     bool needRedraw = false;
+    if (s_stateUiDirty) {
+        s_stateUiDirty = false;
+        needRedraw     = true;
+    }
     if (s_useBleInput) {
         const int bleDev = fabgl::BLEHIDHost::connectedDevices();
         if (bleDev != s_lastBleConnCount) {
@@ -1844,6 +1850,17 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                 s_osdVisible = false;
                 kb->emptyVirtualKeyQueue();
                 return;
+
+            case fabgl::VK_F1:
+                if (!s_sdMounted && !mount_sdcard()) {
+                    snprintf(s_statusMsg, sizeof(s_statusMsg), "SD card not mounted!");
+                    needRedraw = true;
+                } else if (s_stateReqOp == 0) {
+                    snprintf(s_statusMsg, sizeof(s_statusMsg), "Saving screenshot...");
+                    s_stateReqOp = 4;
+                    needRedraw   = true;
+                }
+                break;
 
             case fabgl::VK_F2:
                 s_browserView = VIEW_SETTINGS;
@@ -2467,7 +2484,7 @@ void c64_bridge_poll_input(void)
     }
     s_prevCtrlAltDel = ctrlAltDel;
 
-    /* Left Alt + W -> Toggle Warp Mode, Left Alt + F5/F9 -> Quick Save/Load */
+    /* Left Alt + W -> Warp, Left Alt + F1 / PrintScreen -> Screenshot, Left Alt + F5/F9 -> Save/Load */
     const bool lAltDown   = kb->isVKDown(fabgl::VK_LALT);
     const bool warpToggle = lAltDown && kb->isVKDown(fabgl::VK_w);
     if (warpToggle && !s_prevWarpToggle) {
@@ -2477,6 +2494,13 @@ void c64_bridge_poll_input(void)
         return;
     }
     s_prevWarpToggle = warpToggle;
+    const bool takeSnap = kb->isVKDown(fabgl::VK_PRINTSCREEN) || (lAltDown && kb->isVKDown(fabgl::VK_F1));
+    if (takeSnap && !s_prevScreenshot && s_stateReqOp == 0) {
+        s_prevScreenshot = true;
+        s_stateReqOp     = 4;
+        return;
+    }
+    s_prevScreenshot = takeSnap;
     const bool quickSave = lAltDown && kb->isVKDown(fabgl::VK_F5);
     const bool quickLoad = lAltDown && kb->isVKDown(fabgl::VK_F9);
     if (quickSave && !s_prevQuickSave && s_stateReqOp == 0) {
@@ -2541,6 +2565,23 @@ void c64_bridge_service_state_ops(void)
         snprintf(s_statusMsg, sizeof(s_statusMsg), "SD card not mounted!");
         s_stateReqOp   = 0;
         s_stateUiDirty = true;
+        return;
+    }
+
+    if (op == 4) {
+        mkdir("/sdcard/screenshots", 0775);
+        char snapPath[256];
+        if (screenshot_build_next_path("/sdcard/screenshots", active_game_label(), snapPath, sizeof(snapPath)) &&
+            screenshot_save_bmp4(snapPath, s_packedScanlines, C64_VGA_WIDTH, C64_VGA_HEIGHT, s_videoPalette)) {
+            const char * base = strrchr(snapPath, '/');
+            snprintf(s_statusMsg, sizeof(s_statusMsg), "Saved: %.32s", base ? (base + 1) : snapPath);
+            ESP_LOGI(TAG, "Screenshot saved: %s", snapPath);
+        } else {
+            snprintf(s_statusMsg, sizeof(s_statusMsg), "Screenshot save failed!");
+            ESP_LOGE(TAG, "Screenshot capture failed");
+        }
+        s_stateUiDirty = true;
+        s_stateReqOp   = 0;
         return;
     }
 

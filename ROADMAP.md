@@ -25,8 +25,9 @@ Planned and candidate enhancements for **esp32-c64-fabgl2** on the **LilyGO TTGO
 - **`reSID` Chip Toggle & Audio Controls** (persisted in NVS `c64cfg/sid_8580`, `aud_vol`, `aud_mute`): live switch between **`MOS6581`** and **`MOS8580`** (combined waveforms, DC offsets, and 8580 filter curve), plus **`0..100%`** master volume and mute.
 - **Warp / Turbo Mode**: lifts the 50.125 Hz PAL frame cap cleanly (pausing audio pacing and yielding safely to Core 0 watchdog), toggled via **`Left Alt + W`** during emulation or inside **`F2` Settings**.
 
-### 6. Pixel-Perfect Screenshots to MicroSD
-- Dump the 4-bit `320×200` indexed SRAM framebuffer directly into pixel-perfect `.bmp` (or `.png`) files under `/sdcard/screenshots/` via a dedicated hotkey or `F12` OSD action, with minimal memory and CPU overhead.
+### 6. ~~Pixel-Perfect Screenshots to MicroSD~~ *(Implemented in v0.14)*
+- Dumps the 4-bit `320×200` indexed SRAM framebuffer directly into pixel-perfect 4-bpp uncompressed `.bmp` files (32,118 bytes with the active palette's 24-bit RGB888 table) under `/sdcard/screenshots/` (`<game>_0001.bmp`).
+- Triggered via **`F1`** inside the `F12` OSD menu or **`PrintScreen`** / **`Left Alt + F1`** during emulation with zero heap allocation spikes.
 
 ### 7. ~~On-Demand Wi-Fi Web File Manager~~ *(Implemented in v0.8)*
 - Wi-Fi AP/STA HTTP file manager toggled via `F6` inside the `F12` OSD—and **completely stopped during emulation** so Wi-Fi imposes zero CPU, IRAM, or audio/VGA timing overhead.
