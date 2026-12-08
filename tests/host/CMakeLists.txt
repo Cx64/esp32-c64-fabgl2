@@ -21,6 +21,7 @@ add_executable(test_c64_host
     "${MAIN_DIR}/cartridge.cpp"
     "${MAIN_DIR}/savestate.cpp"
     "${MAIN_DIR}/disk_writer.cpp"
+    "${MAIN_DIR}/mouse_emu.cpp"
     "${MAIN_DIR}/reSID/reSID.cpp"
     "${MAIN_DIR}/reSID/sid.cpp"
     "${MAIN_DIR}/reSID/reSID/envelope.cc"

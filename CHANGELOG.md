@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and firmware versioning is tracked in [`version.txt`](version.txt).
 
+## [0.12] - 2026-12-08
+
+### Added
+- **PS/2 & BLE Mouse Support (Commodore 1351 / Paddle / Joystick)** ([`main/mouse_emu.h`](main/mouse_emu.h) / [`main/mouse_emu.cpp`](main/mouse_emu.cpp)):
+  - Polls `fabgl::PS2Controller::mouse()` (both wired PS/2 Port 1 on `GPIO 26/27` and BLE HID mice via FabGL2 v2.0.0) in [`main/c64_fabgl_bridge.cpp`](main/c64_fabgl_bridge.cpp) without impacting ULP/BLE coexistence.
+  - Supports 5 selectable modes persisted in NVS (`c64cfg/mouse_mode`): **`OFF`**, **`1351`** (proportional SID `POTX`/`POTY` `$D419`/`$D41A` CD4066-muxed `[64..191]` + CIA1 Port 1 Left=Fire/Right=Up), **`PADDLE`** (clamped analog paddles + Paddle 1/2 fire bits), **`JOY1`**, and **`JOY2`**.
+- **Unified Settings Sub-Menu (`F2` in `F12` OSD)**:
+  - Added `VIEW_SETTINGS` screen showing Mouse Port 1 mode (and live mouse hardware status), Input Mode (`PS/2` ↔ `BLE`), Keyboard Layout (`IT` ↔ `US`), VGA Timing (`60Hz` ↔ `75Hz`), Joystick Port (`1`/`2`), and Serial `Perf:` log.
+
+### Changed
+- Wired `$D419`/`$D41A` SID POT reads in [`main/cpu.cpp`](main/cpu.cpp) and active-low CIA1 mouse/joystick/paddle masks in [`main/c64.cpp`](main/c64.cpp).
+- Updated [`ROADMAP.md`](ROADMAP.md), [`README.md`](README.md), [`GEMINI.md`](GEMINI.md), [`main/CMakeLists.txt`](main/CMakeLists.txt), and Level 1 host tests (`14/14` passing with ASan/UBSan) for `v0.12`.
+
 ## [0.11] - 2026-12-08
 
 ### Added

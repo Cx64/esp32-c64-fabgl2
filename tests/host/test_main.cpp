@@ -18,6 +18,7 @@
 #include "wifi_fileman_utils.h"
 #include "c64_media_utils.h"
 #include "disk_writer.h"
+#include "mouse_emu.h"
 #include "savestate.h"
 
 void SND_Process(void * stream, int len);
@@ -1315,6 +1316,79 @@ static bool test_disk_writeback_d64_d81_and_kernal_save(void)
     return true;
 }
 
+/* =========================================================================
+ * Test 14: Commodore 1351 mouse, Paddle, & Joystick mouse emulation
+ * ========================================================================= */
+static bool test_mouse_1351_paddle_and_joystick_emu(void)
+{
+    host_stubs_reset();
+    cart_unload();
+    c64_Init();
+
+    /* Select Port 1 pots on CIA1 PA6 ($DC00 bit 6 = 1) */
+    host_cpu_write_byte(0xDC02, 0xFF);
+    host_cpu_write_byte(0xDC03, 0x00);
+    host_cpu_write_byte(0xDC00, 0x40);
+
+    /* OFF mode reads 0xFF on SID POTX/POTY */
+    mouse_emu_set_mode(C64_MOUSE_OFF);
+    TEST_ASSERT_EQ(host_cpu_read_byte(0xD419), 0xFF);
+    TEST_ASSERT_EQ(host_cpu_read_byte(0xD41A), 0xFF);
+
+    /* Commodore 1351 mode: 7-bit modulo-128 offset by 64 ([64, 191]) + Left=Fire, Right=Up */
+    mouse_emu_set_mode(C64_MOUSE_1351);
+    TEST_ASSERT_EQ(host_cpu_read_byte(0xD419), 64);
+    TEST_ASSERT_EQ(host_cpu_read_byte(0xD41A), 64);
+
+    mouse_emu_update(10, 20, true, false);
+    TEST_ASSERT_EQ(host_cpu_read_byte(0xD419), 74);
+    TEST_ASSERT_EQ(host_cpu_read_byte(0xD41A), 84);
+    uint8_t pb = host_cpu_read_byte(0xDC01);
+    TEST_ASSERT_EQ(pb & 0x10, 0);    // Left button -> Port 1 Fire LOW
+    TEST_ASSERT_EQ(pb & 0x01, 0x01); // Right button not pressed -> Up HIGH
+
+    mouse_emu_update(120, -25, false, true);
+    const uint8_t px = host_cpu_read_byte(0xD419);
+    const uint8_t py = host_cpu_read_byte(0xD41A);
+    TEST_ASSERT_EQ(px, 66);  // 64 + ((10 + 120) & 0x7F)
+    TEST_ASSERT_EQ(py, 187); // 64 + ((20 - 25) & 0x7F)
+    TEST_ASSERT(px >= 64 && px <= 191);
+    TEST_ASSERT(py >= 64 && py <= 191);
+    pb = host_cpu_read_byte(0xDC01);
+    TEST_ASSERT_EQ(pb & 0x10, 0x10); // Fire HIGH
+    TEST_ASSERT_EQ(pb & 0x01, 0);    // Right button -> Up LOW
+
+    /* Switching CD4066 mux away from Port 1 ($DC00 PA6 = 0) reads 0xFF */
+    host_cpu_write_byte(0xDC00, 0x80);
+    TEST_ASSERT_EQ(host_cpu_read_byte(0xD419), 0xFF);
+    TEST_ASSERT_EQ(host_cpu_read_byte(0xD41A), 0xFF);
+
+    /* Paddle mode clamping + Paddle 1/2 fire bits (Port 1 Left/Right = bits 2/3) */
+    host_cpu_write_byte(0xDC00, 0x40);
+    mouse_emu_set_mode(C64_MOUSE_PADDLE);
+    mouse_emu_update(300, 300, true, true);
+    TEST_ASSERT_EQ(host_cpu_read_byte(0xD419), 0);
+    TEST_ASSERT_EQ(host_cpu_read_byte(0xD41A), 255);
+    pb = host_cpu_read_byte(0xDC01);
+    TEST_ASSERT_EQ(pb & 0x0C, 0); // Bits 2 & 3 pulled LOW
+
+    /* Joystick Port 2 emulation + tick pulse decay */
+    host_cpu_write_byte(0xDC02, 0x00); // Input mode on CIA1 Port A to read Port 2 joystick
+    mouse_emu_set_mode(C64_MOUSE_JOY2);
+    mouse_emu_update(5, 5, true, false);
+    const uint8_t paActive = host_cpu_read_byte(0xDC00);
+    TEST_ASSERT_EQ(paActive & 0x19, 0); // Up(0x01) + Right(0x08) + Fire(0x10) pulled LOW
+
+    mouse_emu_update(0, 0, false, false);
+    for (int i = 0; i < 6; ++i) {
+        mouse_emu_tick();
+    }
+    TEST_ASSERT_EQ(host_cpu_read_byte(0xDC00), 0xFF);
+
+    mouse_emu_set_mode(C64_MOUSE_OFF);
+    return true;
+}
+
 struct TestCase {
     const char * name;
     bool (*fn)(void);
@@ -1336,6 +1410,7 @@ int main(void)
         { "t64_tape_header_and_extract",        test_t64_tape_header_and_extract },
         { "savestate_roundtrip_and_crc",        test_savestate_roundtrip_and_crc },
         { "disk_writeback_d64_d81_and_save",    test_disk_writeback_d64_d81_and_kernal_save },
+        { "mouse_1351_paddle_and_joystick_emu", test_mouse_1351_paddle_and_joystick_emu },
     };
 
     const int total = (int)(sizeof(tests) / sizeof(tests[0]));

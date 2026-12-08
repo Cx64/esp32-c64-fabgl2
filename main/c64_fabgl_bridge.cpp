@@ -35,12 +35,14 @@
 #include "comdrivers/blehidhost.h"
 #include "devdrivers/keyboard.h"
 #include "devdrivers/kbdlayouts.h"
+#include "devdrivers/mouse.h"
 
 extern "C" {
 #include "emuapi.h"
 }
 #include "c64.h"
 #include "cartridge.h"
+#include "mouse_emu.h"
 #include "savestate.h"
 #include "wifi_fileman.h"
 #include "c64_media_utils.h"
@@ -142,11 +144,12 @@ enum EntryKind : uint8_t {
 };
 
 enum BrowserView : uint8_t {
-    VIEW_SD_DIR = 0,
-    VIEW_DISK   = 1,
-    VIEW_T64    = 2,
-    VIEW_WIFI   = 3,
-    VIEW_STATES = 4,
+    VIEW_SD_DIR   = 0,
+    VIEW_DISK     = 1,
+    VIEW_T64      = 2,
+    VIEW_WIFI     = 3,
+    VIEW_STATES   = 4,
+    VIEW_SETTINGS = 5,
 };
 
 struct BrowserEntry {
@@ -196,6 +199,8 @@ static volatile int  s_stateReqOp         = 0; // 0=none, 1=save, 2=load, 3=dele
 static volatile int  s_stateReqSlot       = 1;
 static volatile bool s_stateReqCloseOsd   = false;
 static volatile bool s_stateUiDirty       = false;
+static uint8_t       s_mouseMode          = C64_MOUSE_OFF;
+static int           s_settingsIdx        = 0;
 
 /* =========================================================================
  * Audio State — DAC Continuous Mono on GPIO 25 ONLY
@@ -212,10 +217,11 @@ static void load_preferences(void)
 {
     nvs_handle_t h;
     if (nvs_open("c64cfg", NVS_READONLY, &h) == ESP_OK) {
-        uint8_t kbdIt   = 1;
-        uint8_t vgaHz   = 60;
-        uint8_t perfLog = 0;
-        uint8_t bleIn   = 0;
+        uint8_t kbdIt     = 1;
+        uint8_t vgaHz     = 60;
+        uint8_t perfLog   = 0;
+        uint8_t bleIn     = 0;
+        uint8_t mouseMode = C64_MOUSE_OFF;
         if (nvs_get_u8(h, "kbd_it", &kbdIt) == ESP_OK) {
             s_useItalianLayout = (kbdIt != 0);
         }
@@ -228,8 +234,12 @@ static void load_preferences(void)
         if (nvs_get_u8(h, "ble_in", &bleIn) == ESP_OK) {
             s_useBleInput = (bleIn != 0);
         }
+        if (nvs_get_u8(h, "mouse_mode", &mouseMode) == ESP_OK && mouseMode < C64_MOUSE_MODE_COUNT) {
+            s_mouseMode = mouseMode;
+        }
         nvs_close(h);
     }
+    mouse_emu_set_mode(static_cast<C64MouseMode>(s_mouseMode));
 }
 
 static void save_preferences(void)
@@ -240,6 +250,7 @@ static void save_preferences(void)
         nvs_set_u8(h, "vga_hz", s_use60HzVga ? 60 : 75);
         nvs_set_u8(h, "perf_log", s_perfLogEnabled ? 1 : 0);
         nvs_set_u8(h, "ble_in", s_useBleInput ? 1 : 0);
+        nvs_set_u8(h, "mouse_mode", s_mouseMode);
         nvs_commit(h);
         nvs_close(h);
     }
@@ -1140,6 +1151,63 @@ static void render_states_osd(void)
     osd_print(1, 24, s_statusMsg, 7, 11);
 }
 
+static constexpr int SETTINGS_ITEM_COUNT = 6;
+
+static void render_settings_osd(void)
+{
+    osd_clear(14, 6);
+    osd_fill_row(0, ' ', 1, 14);
+    osd_print(9, 0, "** C64 SETTINGS (NVS) **", 1, 14);
+    osd_fill_row(1, ' ', 7, 6);
+    osd_print(1, 1, "Port 1 Mouse & System Configuration", 7, 6);
+    osd_fill_row(2, '-', 14, 6);
+
+    char labels[SETTINGS_ITEM_COUNT][41];
+    snprintf(labels[0], sizeof(labels[0]), "Mouse Port 1  : %s",
+             mouse_emu_mode_name(static_cast<C64MouseMode>(s_mouseMode)));
+    snprintf(labels[1], sizeof(labels[1]), "Input Mode    : %s (Reboot)",
+             s_useBleInput ? "BLE Wireless" : "PS/2");
+    snprintf(labels[2], sizeof(labels[2]), "Keyboard Map  : %s",
+             s_useItalianLayout ? "IT (Italian)" : "US (English)");
+    snprintf(labels[3], sizeof(labels[3]), "VGA Timing    : %s",
+             s_use60HzVga ? "60Hz (320x240)" : "75Hz (320x200)");
+    snprintf(labels[4], sizeof(labels[4]), "Joystick Port : %s",
+             (emu_SwapJoysticks(1) == 1) ? "Port 1 (Swapped)" : "Port 2 (Std)");
+    snprintf(labels[5], sizeof(labels[5]), "Serial Perf   : %s",
+             s_perfLogEnabled ? "ON" : "OFF");
+
+    for (int i = 0; i < SETTINGS_ITEM_COUNT; ++i) {
+        const int row      = 4 + i * 2;
+        const bool sel     = (i == s_settingsIdx);
+        const uint8_t fg   = sel ? 0 : 1;
+        const uint8_t bg   = sel ? 13 : 6;
+        if (sel) {
+            osd_fill_row(row, ' ', fg, bg);
+            osd_print(1, row, ">", fg, bg);
+        }
+        osd_print(3, row, labels[i], fg, bg);
+    }
+
+    fabgl::Mouse * mouse = fabgl::PS2Controller::mouse();
+    const bool mouseAvail = (mouse != nullptr && mouse->isMouseAvailable());
+    char hwLine[41];
+    if (s_useBleInput) {
+        snprintf(hwLine, sizeof(hwLine), "Mouse HW: %s (BLE dev: %d)",
+                 mouseAvail ? "Detected" : "Virtual/Standby",
+                 fabgl::BLEHIDHost::connectedDevices());
+    } else {
+        snprintf(hwLine, sizeof(hwLine), "PS/2 Mouse HW : %s",
+                 mouseAvail ? "Detected (GPIO26/27)" : "Not detected");
+    }
+    osd_print(1, 18, hwLine, 15, 6);
+
+    osd_fill_row(21, '-', 14, 6);
+    osd_print(1, 22, "UP/DN:Select   LEFT/RIGHT/ENT:Change", 13, 6);
+    osd_print(1, 23, "ESC/BS/F2:Back to Browser", 3, 6);
+    osd_fill_row(24, ' ', 1, 11);
+    osd_print(1, 24, s_statusMsg, 7, 11);
+}
+
 static void render_osd_menu(void)
 {
     osd_clear(14, 6); // Light blue on C64 blue
@@ -1212,15 +1280,15 @@ static void render_osd_menu(void)
         const int bleDev = fabgl::BLEHIDHost::connectedDevices();
         s_lastBleConnCount = bleDev;
         if (cart_is_loaded()) {
-            snprintf(inLine, sizeof(inLine), "F3:Sav F4:BLE(%d) F5:Unp F6:WiFi F7:Ej", bleDev);
+            snprintf(inLine, sizeof(inLine), "F2:Cfg F3:Sav F4:BLE%d F5:Unp F6:WF7:Ej", bleDev);
         } else {
-            snprintf(inLine, sizeof(inLine), "F3:Sav F4:BLE(%d) F5:Unpair F6:WiFi", bleDev);
+            snprintf(inLine, sizeof(inLine), "F2:Cfg F3:Sav F4:BLE(%d) F5:Unp F6:WiFi", bleDev);
         }
     } else {
         if (cart_is_loaded()) {
-            snprintf(inLine, sizeof(inLine), "F3:Sav F4:PS/2 F6:WiFi F7:EjCRT");
+            snprintf(inLine, sizeof(inLine), "F2:Cfg F3:Sav F4:PS2 F6:WiFi F7:EjCRT");
         } else {
-            snprintf(inLine, sizeof(inLine), "F3:Sav F4:In:PS/2 F6:WiFi ENTER:Load");
+            snprintf(inLine, sizeof(inLine), "F2:Cfg F3:Sav F4:PS2 F6:WiFi ENT:Load");
         }
     }
     osd_print(1, 22, inLine, 13, 6);
@@ -1602,6 +1670,89 @@ static void handle_osd_input(fabgl::Keyboard * kb)
         return;
     }
 
+    if (s_browserView == VIEW_SETTINGS) {
+        fabgl::VirtualKeyItem item;
+        bool redrawSettings = false;
+        while (kb->virtualKeyAvailable() > 0) {
+            if (!kb->getNextVirtualKey(&item, 0)) {
+                break;
+            }
+            if (!item.down) {
+                continue;
+            }
+            if (item.vk == fabgl::VK_ESCAPE || item.vk == fabgl::VK_BACKSPACE || item.vk == fabgl::VK_F2) {
+                scan_sd_directory();
+                render_osd_menu();
+                return;
+            }
+            if (item.vk == fabgl::VK_UP || item.vk == fabgl::VK_KP_UP) {
+                s_settingsIdx = (s_settingsIdx > 0) ? (s_settingsIdx - 1) : (SETTINGS_ITEM_COUNT - 1);
+                redrawSettings = true;
+            } else if (item.vk == fabgl::VK_DOWN || item.vk == fabgl::VK_KP_DOWN) {
+                s_settingsIdx = (s_settingsIdx + 1) % SETTINGS_ITEM_COUNT;
+                redrawSettings = true;
+            } else {
+                const bool goLeft = (item.vk == fabgl::VK_LEFT || item.vk == fabgl::VK_KP_LEFT);
+                const bool goRight = (item.vk == fabgl::VK_RIGHT || item.vk == fabgl::VK_KP_RIGHT ||
+                                      item.vk == fabgl::VK_RETURN || item.vk == fabgl::VK_KP_ENTER ||
+                                      item.vk == fabgl::VK_SPACE);
+                if (goLeft || goRight) {
+                    const int step = goLeft ? -1 : 1;
+                    switch (s_settingsIdx) {
+                    case 0: // Mouse Port 1 mode
+                        s_mouseMode = (uint8_t)(((int)s_mouseMode + step + C64_MOUSE_MODE_COUNT) % C64_MOUSE_MODE_COUNT);
+                        mouse_emu_set_mode(static_cast<C64MouseMode>(s_mouseMode));
+                        save_preferences();
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Mouse Port 1 -> %s",
+                                 mouse_emu_mode_name(static_cast<C64MouseMode>(s_mouseMode)));
+                        break;
+                    case 1: // Input Mode (Reboot)
+                        s_useBleInput = !s_useBleInput;
+                        save_preferences();
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Input -> %s! Rebooting...",
+                                 s_useBleInput ? "BLE Wireless" : "PS/2");
+                        render_settings_osd();
+                        vTaskDelay(pdMS_TO_TICKS(800));
+                        esp_restart();
+                        return;
+                    case 2: // Keyboard layout IT/US
+                        s_useItalianLayout = !s_useItalianLayout;
+                        kb->setLayout(s_useItalianLayout ? &fabgl::ItalianLayout : &fabgl::USLayout);
+                        save_preferences();
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Keyboard layout -> %s",
+                                 s_useItalianLayout ? "Italian (IT)" : "US");
+                        break;
+                    case 3: // VGA 60Hz/75Hz
+                        s_use60HzVga = !s_use60HzVga;
+                        save_preferences();
+                        apply_vga_mode_on_core1(s_use60HzVga);
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Video -> %s",
+                                 s_use60HzVga ? "60Hz (320x240)" : "75Hz (320x200)");
+                        break;
+                    case 4: // Swap Joysticks
+                        emu_SwapJoysticks(0);
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Joystick -> Port %d",
+                                 emu_SwapJoysticks(1));
+                        break;
+                    case 5: // Serial Perf log
+                        s_perfLogEnabled = !s_perfLogEnabled;
+                        save_preferences();
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Serial Perf log -> %s",
+                                 s_perfLogEnabled ? "ON" : "OFF");
+                        break;
+                    default:
+                        break;
+                    }
+                    redrawSettings = true;
+                }
+            }
+        }
+        if (redrawSettings) {
+            render_settings_osd();
+        }
+        return;
+    }
+
     fabgl::VirtualKeyItem item;
     bool needRedraw = false;
     if (s_useBleInput) {
@@ -1623,6 +1774,12 @@ static void handle_osd_input(fabgl::Keyboard * kb)
             case fabgl::VK_ESCAPE:
                 s_osdVisible = false;
                 kb->emptyVirtualKeyQueue();
+                return;
+
+            case fabgl::VK_F2:
+                s_browserView = VIEW_SETTINGS;
+                snprintf(s_statusMsg, sizeof(s_statusMsg), "LEFT/RIGHT/ENTER to change option");
+                render_settings_osd();
                 return;
 
             case fabgl::VK_F3:
@@ -1987,10 +2144,13 @@ void c64_bridge_init(void)
     /* 4. Audio: DAC Continuous mono ONLY on GPIO 25 (DAC_CHANNEL_MASK_CH0) @ 22050 Hz — I2S0 ISR on Core 0 */
     c64_bridge_audio_init(C64_AUDIO_SAMPLERATE);
 
-    ESP_LOGI(TAG, "Bridge ready: VGA %s (Core 1 ISR isolated), Input=%s(%s), SD=%s, DAC=GPIO25@22050Hz",
+    const fabgl::Mouse * bootMouse = s_ps2Controller.mouse();
+    ESP_LOGI(TAG, "Bridge ready: VGA %s (Core 1 ISR isolated), Input=%s(%s), Mouse=%s(%s), SD=%s, DAC=GPIO25@22050Hz",
              s_use60HzVga ? "320x240@60Hz(320x200)" : "320x200@75Hz",
              s_useBleInput ? "BLE" : "PS/2",
              s_useItalianLayout ? "IT" : "US",
+             mouse_emu_mode_name(static_cast<C64MouseMode>(s_mouseMode)),
+             (bootMouse && const_cast<fabgl::Mouse *>(bootMouse)->isMouseAvailable()) ? "ok" : "none",
              s_sdMounted ? "mounted" : "not present");
 }
 
@@ -2123,6 +2283,7 @@ void c64_bridge_set_menu_open(bool open)
     if (open) {
         memset(s_kbdMatrixPAtoPB, 0, sizeof(s_kbdMatrixPAtoPB));
         s_joyMask = 0;
+        mouse_emu_reset();
         if (s_browserView == VIEW_DISK && s_mountedD64[0] != '\0') {
             scan_d64_image(s_mountedD64);
         } else if (s_browserView == VIEW_T64 && s_mountedT64[0] != '\0') {
@@ -2149,6 +2310,22 @@ bool c64_bridge_menu_is_open(void)
 
 void c64_bridge_poll_input(void)
 {
+    fabgl::Mouse * mouse = fabgl::PS2Controller::mouse();
+    if (mouse) {
+        while (mouse->deltaAvailable()) {
+            fabgl::MouseDelta d;
+            if (!mouse->getNextDelta(&d, 0)) {
+                break;
+            }
+            if (!s_osdVisible) {
+                mouse_emu_update(d.deltaX, d.deltaY, d.buttons.left != 0, d.buttons.right != 0);
+            }
+        }
+        if (!s_osdVisible) {
+            mouse_emu_tick();
+        }
+    }
+
     fabgl::Keyboard * kb = fabgl::PS2Controller::keyboard();
     if (!kb || !kb->isKeyboardAvailable()) {
         return;

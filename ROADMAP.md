@@ -16,9 +16,9 @@ Planned and candidate enhancements for **esp32-c64-fabgl2** on the **LilyGO TTGO
 - Extended Virtual IEC Device 8 & Kernal traps with **`SAVE` (`$FFD8`)**, sequential/program write channels (`OPEN ...,W` / `CIOUT` / `CLOSE`), `S:` / `S0:` scratch, and `U2` / `B-W` block write commands.
 - Automatically writes `.prg` / `.seq` / `.usr` files either back into the mounted `.d64` / `.d81` disk image (with full 1541/1581 BAM allocation, `@0:` overwrite, directory expansion, and immediate PSRAM + MicroSD sync) or directly as standalone files in the active MicroSD folder.
 
-### 4. PS/2 Mouse Support (Commodore 1351 / Paddle / Joystick)
-- Utilize the already-reserved **PS/2 Port 1 (Mouse)** on `GPIO 26/27` (kept free by routing DAC audio to `GPIO 25`) via `FabGL2` ULP support.
-- Emulate a proportional **Commodore 1351** mouse via SID `POTX`/`POTY` (`$D419`/`$D41A`) for GEOS and mouse-driven games, with optional paddle or digital joystick emulation modes.
+### 4. ~~PS/2 Mouse Support (Commodore 1351 / Paddle / Joystick)~~ *(Implemented in v0.12)*
+- Uses the reserved **PS/2 Port 1 (Mouse)** on `GPIO 26/27` (kept free by routing DAC audio strictly to `GPIO 25`) as well as **BLE Wireless Mice** via `FabGL2 v2.0.0`.
+- Emulates a proportional **Commodore 1351** mouse via SID `POTX`/`POTY` (`$D419`/`$D41A`, 7-bit modulo-128 offset-by-64) + Left/Right buttons on Control Port 1, **Analog Paddles**, and **Digital Joystick Mouse** (`JOY1`/`JOY2`), persisted in NVS (`c64cfg/mouse_mode`) and configurable via **`F2`** Settings in the `F12` OSD.
 
 ### 5. OSD Video Palettes, SID Model Switch & Warp Mode
 - **VIC-II Video Palettes** (persisted in NVS): Select between multiple color palettes such as **Colodore**, **Pepto**, **VICE**, and **Monochrome Green / Amber** for a classic phosphor monitor look.

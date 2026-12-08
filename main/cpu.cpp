@@ -8,6 +8,7 @@
 
 #include "cpu.h"
 #include "cartridge.h"
+#include "mouse_emu.h"
 #include "esp_attr.h"
 
 #define FLAG_CARRY     0x01
@@ -33,12 +34,18 @@ static __attribute__((noinline)) uint8_t read6502_io(uint16_t address)
     switch ((address >> 8) & 0x0F) {
         case 0x0: case 0x1: case 0x2: case 0x3:
             return vic_read(address);
-        case 0x4: case 0x5: case 0x6: case 0x7:
+        case 0x4: case 0x5: case 0x6: case 0x7: {
+            const uint8_t reg = (uint8_t)(address & 0x1F);
+            if (reg == 0x19 || reg == 0x1A) {
+                const uint8_t pa = (uint8_t)(~cpu.cia1.R[0x02] | (cpu.cia1.R[0x00] & cpu.cia1.R[0x02]));
+                return mouse_emu_read_pot(reg == 0x1A, pa);
+            }
 #ifdef HAS_SND
-            return playSID.getreg(address & 0x1F);
+            return playSID.getreg(reg);
 #else
             return 0;
 #endif
+        }
         case 0x8: case 0x9: case 0xA: case 0xB:
             return cpu.vic.COLORRAM[address & 0x3FF];
         case 0xC:

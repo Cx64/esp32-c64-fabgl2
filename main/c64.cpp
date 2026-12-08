@@ -4,6 +4,7 @@ extern "C" {
 #include "Teensy64.h"
 #include "c64.h"
 #include "c64_fabgl_bridge.h"
+#include "mouse_emu.h"
 #include "esp_attr.h"
 #include <string.h>
 
@@ -89,6 +90,7 @@ uint8_t cia1PORTA(void)
         }
     }
 
+    v &= mouse_emu_get_cia1_porta_mask();
     return v;
 }
 
@@ -123,6 +125,7 @@ uint8_t cia1PORTB(void)
         }
     }
 
+    v &= mouse_emu_get_cia1_portb_mask();
     return v;
 }
 

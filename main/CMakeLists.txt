@@ -9,6 +9,7 @@ idf_component_register(
         "cartridge.cpp"
         "savestate.cpp"
         "disk_writer.cpp"
+        "mouse_emu.cpp"
         "wifi_fileman.cpp"
         "c64.cpp"
         "cia1.cpp"

@@ -31,7 +31,8 @@ This project implements the Commodore 64 emulator (based on the MCUME / Teensy64
    - **Emulator Mapping**:
      - Full C64 8x8 keyboard matrix with Italian layout symbol translation (`Shift`, `AltGr`, accented keys, `LAlt + Arrows` for C64 cursor keys).
      - **Joystick Port 2** mapped to **Arrow keys** + **Ctrl** (Fire).
-     - **`F12` key**: open/close OSD menu for browsing and loading `.prg`, `.d64`, `.d81`, `.t64`, and `.crt` files from `/sdcard` (`F4` toggles `PS/2` ↔ `BLE` Wireless input; `F5` clears BLE bonds in BLE mode; `F6` toggles the on-demand Core-0 Wi-Fi Web File Manager; `F7` / `[EJECT CRT]` unloads an active cartridge).
+     - **Port 1 Mouse (PS/2 & BLE)**: Selectable in `F12 -> F2 Settings` (`OFF` / `1351` via SID `$D419`/`$D41A` + CIA1 Port 1 buttons / `PADDLE` / `JOY1` / `JOY2`, persisted in NVS `c64cfg/mouse_mode`).
+     - **`F12` key**: open/close OSD menu for browsing/loading `.prg`, `.d64`, `.d81`, `.t64`, `.crt` (`F2` opens Settings; `F3` Save States; `F4` toggles `PS/2` ↔ `BLE`; `F5` clears BLE bonds in BLE mode; `F6` toggles Core-0 Wi-Fi Web File Manager; `F7` / `[EJECT CRT]` unloads cartridge).
 
 5. **Audio (`driver/dac_continuous.h`)**
    - **Mono Output exclusively on `GPIO 25`**: channel `DAC_CHANNEL_MASK_CH0` via the official ESP-IDF v6 `driver/dac_continuous.h` driver at **`22050 Hz`** (SID synthesis via `reSID`).
