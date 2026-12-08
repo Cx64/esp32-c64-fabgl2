@@ -38,6 +38,8 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 | **`Arrow Keys` + `Ctrl`** (or Numpad `0` / `Ins`) | Joystick Port 2 directions + Fire |
 | **`Left Alt` + `Arrow Keys`** | C64 Cursor keys (`CRSR` Up/Down/Left/Right) for BASIC editing |
 | **`F11`** | Swap Joystick Port 1 / Port 2 |
+| **`Left Alt + F5`** | Quick Save Snapshot (Slot 1, `/sdcard/saves/`) |
+| **`Left Alt + F9`** | Quick Load Snapshot (Slot 1, `/sdcard/saves/`) |
 | **`F1` – `F8`** | C64 Function keys `F1` – `F8` |
 | **`Esc`** | `RUN/STOP` |
 | **`Tab`** | C64 `CTRL` key |
@@ -58,6 +60,7 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 | **`Left` / `Right` / `PgUp` / `PgDn`** | Jump 10 items |
 | **`Enter`** | Open folder or `.d64`/`.d81`/`.t64` image / mount `.crt` / load and run `.prg` |
 | **`Backspace`** | Go back to parent folder / exit `.d64`/`.d81`/`.t64` view |
+| **`F3`** | Open **Save States** manager (4 per-game MicroSD slots: Save/Load/Delete) |
 | **`F4`** | Toggle Input Mode (**`PS/2`** ↔ **`BLE`** Wireless, persisted in NVS, reboots) |
 | **`F5`** | Forget bonded BLE devices (`Unpair`) in BLE mode / Force SoftAP inside Wi-Fi view |
 | **`F6`** | Open / stop On-Demand Wi-Fi Web File Manager (`F5` forces SoftAP) |
@@ -66,6 +69,8 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 | **`F9`** | Toggle keyboard layout (`IT` ↔ `US`, persisted in NVS) |
 | **`F10`** | Toggle VGA timing (`60Hz` ↔ `75Hz`, persisted in NVS) |
 | **`F11`** | Swap Joystick Port 1 / Port 2 |
+| **`Left Alt + F5`** | Quick Save Snapshot (Slot 1, `/sdcard/saves/`) |
+| **`Left Alt + F9`** | Quick Load Snapshot (Slot 1, `/sdcard/saves/`) |
 | **`Esc` / `F12`** | Close OSD |
 
 ## MicroSD Card Setup

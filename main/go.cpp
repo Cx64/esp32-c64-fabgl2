@@ -51,6 +51,7 @@ void setup(void)
 
 void loop(void)
 {
+    c64_bridge_service_state_ops();
     if (c64_bridge_menu_is_open()) {
         vTaskDelay(pdMS_TO_TICKS(15));
         return;

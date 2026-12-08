@@ -17,6 +17,7 @@
 #include "reSID.h"
 #include "wifi_fileman_utils.h"
 #include "c64_media_utils.h"
+#include "savestate.h"
 
 void SND_Process(void * stream, int len);
 
@@ -905,6 +906,118 @@ static bool test_t64_tape_header_and_extract(void)
     return true;
 }
 
+/* =========================================================================
+ * Test 12: Save State full round-trip + Ocean CRT bank + CRC32 tamper guard
+ * ========================================================================= */
+static bool test_savestate_roundtrip_and_crc(void)
+{
+    host_stubs_reset();
+    cart_unload();
+    c64_Init();
+
+    /* Load a 4-bank Ocean Type 1 cartridge and select bank 2 */
+    const char * tmpCrt   = "/tmp/c64_host_savestate.crt";
+    const char * tmpState = "/tmp/c64_host_test_s1.c64s";
+    char errMsg[64] = {0};
+
+    const CrtChipSpec chips[] = {
+        {0, 0, 0x8000, 8192, 0x10},
+        {0, 1, 0x8000, 8192, 0x20},
+        {0, 2, 0x8000, 8192, 0x30},
+        {0, 3, 0x8000, 8192, 0x40},
+    };
+    TEST_ASSERT(write_synthetic_crt(tmpCrt, "OCEAN SAVE", 5, 0, 0, chips, 4));
+    TEST_ASSERT(cart_load_crt(tmpCrt, errMsg, sizeof(errMsg)));
+    unlink(tmpCrt);
+    cart_reset();
+    cart_io1_write(0xDE00, 2);
+
+    /* Mutate RAM, Color RAM, CPU regs, VIC regs, CIA1, SID */
+    for (int i = 0; i < 256; ++i) {
+        cpu.RAM[0xC000 + i] = (uint8_t)(i ^ 0x5Au);
+    }
+    cpu.vic.COLORRAM[42] = 0x07;
+    cpu.pc        = 0xC123;
+    cpu.a         = 0x42;
+    cpu.x         = 0x99;
+    cpu.y         = 0x77;
+    cpu.sp        = 0xF3;
+    cpu.cpustatus = 0x35;
+    vic_write(0x20, 0x02); // Border Red
+    vic_write(0x21, 0x05); // Background Green
+    vic_write(0x18, 0x24);
+    cia1_write(0x04, 0x34);
+    cia1_write(0x05, 0x12);
+    playSID.setreg(0x00, 0xAB);
+    playSID.setreg(0x01, 0xCD);
+    playSID.setreg(0x18, 0x0E);
+
+    char slotPath[256];
+    savestate_build_slot_path("/tmp", "Ocean Game (EU).crt", 1, slotPath, sizeof(slotPath));
+    TEST_ASSERT(strcmp(slotPath, "/tmp/Ocean_Game_EU_s1.c64s") == 0);
+
+    TEST_ASSERT(savestate_save_file(tmpState, errMsg, sizeof(errMsg)));
+    uint32_t stSize = 0;
+    TEST_ASSERT(savestate_slot_exists(tmpState, &stSize));
+    TEST_ASSERT(stSize > 66000u);
+
+    /* Scramble machine state and switch cartridge to bank 0 */
+    memset(&cpu.RAM[0xC000], 0x00, 256);
+    cpu.vic.COLORRAM[42] = 0x00;
+    cpu.pc = 0x0400;
+    cpu.a  = 0x00;
+    cpu.x  = 0x00;
+    cpu.y  = 0x00;
+    vic_write(0x20, 0x00);
+    vic_write(0x21, 0x00);
+    playSID.setreg(0x00, 0x00);
+    playSID.setreg(0x18, 0x00);
+    cart_io1_write(0xDE00, 0);
+    TEST_ASSERT_EQ(host_cpu_read_byte(0x8002), 0x10);
+
+    /* Load snapshot and verify bit-exact restoration */
+    TEST_ASSERT(savestate_load_file(tmpState, errMsg, sizeof(errMsg)));
+    for (int i = 0; i < 256; ++i) {
+        TEST_ASSERT_EQ(cpu.RAM[0xC000 + i], (uint8_t)(i ^ 0x5Au));
+    }
+    TEST_ASSERT_EQ(cpu.vic.COLORRAM[42], 0x07);
+    TEST_ASSERT_EQ(cpu.pc, 0xC123);
+    TEST_ASSERT_EQ(cpu.a, 0x42);
+    TEST_ASSERT_EQ(cpu.x, 0x99);
+    TEST_ASSERT_EQ(cpu.y, 0x77);
+    TEST_ASSERT_EQ(cpu.sp, 0xF3);
+    TEST_ASSERT_EQ(cpu.vic.R[0x20] & 0x0Fu, 0x02);
+    TEST_ASSERT_EQ(cpu.vic.R[0x21] & 0x0Fu, 0x05);
+    TEST_ASSERT_EQ(cpu.cia1.W[0x04], 0x34);
+    TEST_ASSERT_EQ(cpu.cia1.W[0x05], 0x12);
+    uint8_t sidRegs[32] = {0};
+    playSID.getRegs(sidRegs);
+    TEST_ASSERT_EQ(sidRegs[0x00], 0xAB);
+    TEST_ASSERT_EQ(sidRegs[0x01], 0xCD);
+    TEST_ASSERT_EQ(sidRegs[0x18], 0x0E);
+    TEST_ASSERT_EQ(host_cpu_read_byte(0x8002), 0x30); // Bank 2 restored!
+
+    /* Flip 1 bit inside the saved file and verify CRC32 rejects without mutating RAM */
+    FILE * tf = fopen(tmpState, "r+b");
+    TEST_ASSERT(tf != nullptr);
+    TEST_ASSERT(fseek(tf, 4096, SEEK_SET) == 0);
+    int b = fgetc(tf);
+    TEST_ASSERT(b != EOF);
+    TEST_ASSERT(fseek(tf, 4096, SEEK_SET) == 0);
+    fputc(b ^ 0x01, tf);
+    fclose(tf);
+
+    cpu.RAM[0xC005] = 0xAA;
+    errMsg[0] = '\0';
+    TEST_ASSERT(!savestate_load_file(tmpState, errMsg, sizeof(errMsg)));
+    TEST_ASSERT(errMsg[0] != '\0');
+    TEST_ASSERT_EQ(cpu.RAM[0xC005], 0xAA); // Untouched on CRC failure!
+
+    cart_unload();
+    unlink(tmpState);
+    return true;
+}
+
 struct TestCase {
     const char * name;
     bool (*fn)(void);
@@ -924,6 +1037,7 @@ int main(void)
         { "d64_disk_geometry_and_chain",        test_d64_disk_geometry_and_chain },
         { "d81_disk_geometry_and_chain",        test_d81_disk_geometry_and_chain },
         { "t64_tape_header_and_extract",        test_t64_tape_header_and_extract },
+        { "savestate_roundtrip_and_crc",        test_savestate_roundtrip_and_crc },
     };
 
     const int total = (int)(sizeof(tests) / sizeof(tests[0]));

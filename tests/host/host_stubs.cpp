@@ -97,6 +97,8 @@ bool c64_bridge_consume_cold_reset(void)
     return pending;
 }
 
+void c64_bridge_service_state_ops(void) {}
+
 const char * c64_bridge_selected_file(void) { return ""; }
 
 int c64_bridge_kernal_load(const char * req_name,

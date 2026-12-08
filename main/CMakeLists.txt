@@ -7,6 +7,7 @@ idf_component_register(
         "AudioPlaySystem.cpp"
         "c64_fabgl_bridge.cpp"
         "cartridge.cpp"
+        "savestate.cpp"
         "wifi_fileman.cpp"
         "c64.cpp"
         "cia1.cpp"

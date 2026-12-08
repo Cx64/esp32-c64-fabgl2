@@ -33,6 +33,7 @@ uint16_t c64_bridge_read_joystick_mask(void);
 const uint8_t * c64_bridge_get_kbd_matrix_pa_to_pb(void);
 bool c64_bridge_consume_restore_nmi(void);
 bool c64_bridge_consume_cold_reset(void);
+void c64_bridge_service_state_ops(void);
 
 /* PRG / D64 Loader & Kernal LOAD hook */
 const char * c64_bridge_selected_file(void);

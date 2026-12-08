@@ -26,6 +26,7 @@
  */
 #include "reSID/sid.h"
 #include <stdint.h>
+#include <string.h>
 
 #ifndef play_sid_h_
 #define play_sid_h_
@@ -37,8 +38,13 @@ public:
 	AudioPlaySID(void) { begin(); }
 	void begin(void);
 	void setSampleParameters(float clockfreq, float samplerate);
-	inline void setreg(int ofs, int val) { sid.write(ofs, val); }
+	inline void setreg(int ofs, int val) {
+		if ((unsigned)ofs < 32u) regs[ofs] = (uint8_t)val;
+		sid.write(ofs, val);
+	}
 	inline uint8_t getreg(int ofs) { return sid.read(ofs); }
+	inline void getRegs(uint8_t out[32]) const { memcpy(out, regs, 32); }
+	void restoreRegs(const uint8_t in[32]);
 	void reset(void);
 	void stop(void);
 	void update(void * stream, int len);	
@@ -46,6 +52,7 @@ public:
 private:
 	cycle_count csdelta;
 	volatile bool playing;
+	uint8_t regs[32];
 	SID sid;
 	SID* sidptr;
 };

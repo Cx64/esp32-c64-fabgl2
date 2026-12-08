@@ -47,7 +47,18 @@ void AudioPlaySID::setSampleParameters(float clockfreq, float samplerate) {
 
 void AudioPlaySID::reset(void)
 {
+	memset(regs, 0, sizeof(regs));
 	sid.reset();
+}
+
+void AudioPlaySID::restoreRegs(const uint8_t in[32])
+{
+	reset();
+	if (!in) return;
+	memcpy(regs, in, 32);
+	for (int r = 0; r <= 24; ++r) {
+		sid.write(r, regs[r]);
+	}
 }
 
 void AudioPlaySID::stop(void)

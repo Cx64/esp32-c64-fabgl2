@@ -30,6 +30,19 @@ void    cart_io1_write(uint16_t address, uint8_t value);
 uint8_t cart_io2_read(uint16_t address);
 void    cart_io2_write(uint16_t address, uint8_t value);
 
+typedef struct {
+    uint8_t  loaded;
+    uint8_t  exrom;
+    uint8_t  game;
+    uint8_t  curBank;
+    uint16_t hwType;
+    uint16_t reserved;
+    uint8_t  efRam[256];
+} CartSnapshotState;
+
+void cart_get_snapshot_state(CartSnapshotState * out);
+bool cart_restore_snapshot_state(const CartSnapshotState * in);
+
 #ifdef __cplusplus
 }
 #endif

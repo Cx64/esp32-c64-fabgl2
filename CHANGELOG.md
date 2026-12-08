@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and firmware versioning is tracked in [`version.txt`](version.txt).
 
+## [0.10] - 2026-12-08
+
+### Added
+- **Save States (Instant Snapshots)** ([`main/savestate.h`](main/savestate.h) / [`main/savestate.cpp`](main/savestate.cpp)):
+  - Captures and restores full C64 machine state (~67 KB `.c64s` binary format with IEEE CRC32 integrity verification prior to mutating live RAM): 64 KB main RAM, 1 KB Color RAM, CPU 6510 + PLA banking, VIC-II state + palette LUT sync, CIA1/CIA2 timers & TOD, `reSID` register shadow replay (`AudioPlaySID::getRegs()` / `restoreRegs()`), and active `.crt` bank / EasyFlash RAM state.
+  - Added 4 per-game MicroSD snapshot slots under `/sdcard/saves/` via **`F3`** in the `F12` OSD menu (`S`/`Enter` Save, `L` Load, `Del` Delete) plus **`Left Alt + F5`** (Quick Save Slot 1) and **`Left Alt + F9`** (Quick Load Slot 1) during emulation.
+  - Synchronized save/load requests safely onto `main_task` via `c64_bridge_service_state_ops()` between frames.
+
+### Changed
+- Updated [`ROADMAP.md`](ROADMAP.md), [`README.md`](README.md), [`main/CMakeLists.txt`](main/CMakeLists.txt), and Level 1 host tests ([`tests/host/test_main.cpp`](tests/host/test_main.cpp)) for `v0.10`.
+
 ## [0.9] - 2026-12-08
 
 ### Added

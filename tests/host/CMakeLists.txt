@@ -19,6 +19,7 @@ add_executable(test_c64_host
     "${MAIN_DIR}/util.cpp"
     "${MAIN_DIR}/vic.cpp"
     "${MAIN_DIR}/cartridge.cpp"
+    "${MAIN_DIR}/savestate.cpp"
     "${MAIN_DIR}/reSID/reSID.cpp"
     "${MAIN_DIR}/reSID/sid.cpp"
     "${MAIN_DIR}/reSID/reSID/envelope.cc"

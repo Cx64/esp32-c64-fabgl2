@@ -8,9 +8,9 @@ Planned and candidate enhancements for **esp32-c64-fabgl2** on the **LilyGO TTGO
 - **`.CRT` Cartridges**: Leverages PLA/CPU fast-path banking and PSRAM to support **Generic** (8 KB / 16 KB / Ultimax), **Simons' BASIC**, **Ocean Type 1** (up to 512 KB), **C64GS**, **Dinamic**, **Magic Desk**, and **EasyFlash** (up to 1 MB) `.crt` cartridges, with `F7` / `[EJECT CRT]` ejection.
 - **`.T64` Tape Containers**: `.t64` directory parsing, instant PRG staging, and Kernal `LOAD` lookups directly in the `F12` OSD browser.
 
-### 2. Save States (Instant Snapshots)
-- Capture and restore the full machine state (~70–80 KB: 64 KB main RAM, 1 KB Color RAM, and MOS 6510, VIC-II, CIA1, CIA2, SID, and PLA registers) to MicroSD slots stored alongside each game.
-- Accessible via dedicated hotkeys (e.g., Quick Save / Quick Load) and the `F12` OSD menu.
+### 2. ~~Save States (Instant Snapshots)~~ *(Implemented in v0.10)*
+- Captures and restores the full C64 machine state (~67 KB with IEEE CRC32 validation: 64 KB main RAM, 1 KB Color RAM, MOS 6510/PLA registers, VIC-II state, CIA1/CIA2 timers/TOD, `reSID` register shadow, and cartridge bank/EasyFlash RAM) under `/sdcard/saves/`.
+- Accessible via **`F3`** inside the `F12` OSD menu (4 per-game slots: Save, Load, Delete) and **`LAlt + F5`** / **`LAlt + F9`** Quick Save / Quick Load hotkeys during emulation.
 
 ### 3. `SAVE` Support to MicroSD (and `.D64` / `.D81` Write-Back)
 - Extend the Virtual IEC Device 8 Kernal traps with **`SAVE`** (and write channels) to save BASIC programs or game high scores as `.prg` files on MicroSD.

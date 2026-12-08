@@ -638,4 +638,45 @@ void cart_io2_write(uint16_t address, uint8_t value)
     }
 }
 
+void cart_get_snapshot_state(CartSnapshotState * out)
+{
+    if (!out) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    if (!s_cart.loaded) {
+        return;
+    }
+    out->loaded  = 1;
+    out->exrom   = s_cart.exrom ? 1 : 0;
+    out->game    = s_cart.game ? 1 : 0;
+    out->curBank = s_cart.curBank;
+    out->hwType  = s_cart.hwType;
+    memcpy(out->efRam, s_cart.efRam, sizeof(out->efRam));
+}
+
+bool cart_restore_snapshot_state(const CartSnapshotState * in)
+{
+    if (!in) {
+        return false;
+    }
+    if (!in->loaded) {
+        if (s_cart.loaded) {
+            cart_unload();
+        } else {
+            cart_sync_cpu_mapping();
+        }
+        return true;
+    }
+    if (!s_cart.loaded || s_cart.hwType != in->hwType) {
+        return false;
+    }
+    s_cart.exrom   = in->exrom ? 1 : 0;
+    s_cart.game    = in->game ? 1 : 0;
+    s_cart.curBank = in->curBank;
+    memcpy(s_cart.efRam, in->efRam, sizeof(s_cart.efRam));
+    cart_sync_cpu_mapping();
+    return true;
+}
+
 } // extern "C"

@@ -41,6 +41,7 @@ extern "C" {
 }
 #include "c64.h"
 #include "cartridge.h"
+#include "savestate.h"
 #include "wifi_fileman.h"
 #include "c64_media_utils.h"
 
@@ -144,6 +145,7 @@ enum BrowserView : uint8_t {
     VIEW_DISK   = 1,
     VIEW_T64    = 2,
     VIEW_WIFI   = 3,
+    VIEW_STATES = 4,
 };
 
 struct BrowserEntry {
@@ -185,6 +187,14 @@ static bool          s_prevF12Down        = false;
 static bool          s_prevF11Down        = false;
 static bool          s_prevPgUpDown       = false;
 static bool          s_prevCtrlAltDel     = false;
+static bool          s_prevQuickSave      = false;
+static bool          s_prevQuickLoad      = false;
+
+static int           s_stateSlot          = 0;
+static volatile int  s_stateReqOp         = 0; // 0=none, 1=save, 2=load, 3=delete
+static volatile int  s_stateReqSlot       = 1;
+static volatile bool s_stateReqCloseOsd   = false;
+static volatile bool s_stateUiDirty       = false;
 
 /* =========================================================================
  * Audio State — DAC Continuous Mono on GPIO 25 ONLY
@@ -975,6 +985,69 @@ static void render_wifi_osd(const WifiFilemanStatus & st)
     osd_print(1, 24, "Wi-Fi stays OFF during C64 emulation", 7, 11);
 }
 
+static const char * active_game_label(void)
+{
+    if (cart_is_loaded() && cart_get_name()[0] != '\0') {
+        return cart_get_name();
+    }
+    if (s_selectedFile[0] != '\0') {
+        return s_selectedFile;
+    }
+    return "BASIC";
+}
+
+static void render_states_osd(void)
+{
+    osd_clear(14, 6);
+    osd_fill_row(0, ' ', 1, 14);
+    char titleLine[41];
+    snprintf(titleLine, sizeof(titleLine), "** C64 FABGL2 v%.8s SAVE STATES **",
+             esp_app_get_description()->version);
+    const int titleCol = ((int)OSD_COLS - (int)strlen(titleLine)) / 2;
+    osd_print(titleCol > 0 ? titleCol : 0, 0, titleLine, 1, 14);
+
+    char gameLine[41];
+    snprintf(gameLine, sizeof(gameLine), "Game: %.33s", active_game_label());
+    osd_fill_row(1, ' ', 7, 6);
+    osd_print(1, 1, gameLine, 7, 6);
+    osd_fill_row(2, '-', 14, 6);
+
+    for (int i = 0; i < SAVESTATE_NUM_SLOTS; ++i) {
+        char path[256];
+        savestate_build_slot_path("/sdcard/saves", active_game_label(), i + 1, path, sizeof(path));
+        uint32_t sz = 0;
+        const bool exists = s_sdMounted && savestate_slot_exists(path, &sz);
+
+        char rowText[41];
+        if (exists) {
+            snprintf(rowText, sizeof(rowText), "Slot %d : [SAVED %3u KB]",
+                     i + 1, (unsigned)((sz + 1023u) / 1024u));
+        } else {
+            snprintf(rowText, sizeof(rowText), "Slot %d : [EMPTY]", i + 1);
+        }
+
+        const int row = 5 + i * 2;
+        const bool selected = (i == s_stateSlot);
+        const uint8_t fg = selected ? 0 : (exists ? 1 : 15);
+        const uint8_t bg = selected ? 13 : 6;
+        if (selected) {
+            osd_fill_row(row, ' ', fg, bg);
+            osd_print(1, row, ">", fg, bg);
+        }
+        osd_print(3, row, rowText, fg, bg);
+    }
+
+    osd_print(1, 15, "Quick keys during game:", 15, 6);
+    osd_print(1, 16, "  LAlt+F5: Quick Save (Slot 1)", 3, 6);
+    osd_print(1, 17, "  LAlt+F9: Quick Load (Slot 1)", 3, 6);
+
+    osd_fill_row(21, '-', 14, 6);
+    osd_print(1, 22, "S/ENTER:Save  L:Load  DEL:Delete", 13, 6);
+    osd_print(1, 23, "UP/DOWN:Slot          ESC/F3:Back", 3, 6);
+    osd_fill_row(24, ' ', 1, 11);
+    osd_print(1, 24, s_statusMsg, 7, 11);
+}
+
 static void render_osd_menu(void)
 {
     osd_clear(14, 6); // Light blue on C64 blue
@@ -1047,15 +1120,15 @@ static void render_osd_menu(void)
         const int bleDev = fabgl::BLEHIDHost::connectedDevices();
         s_lastBleConnCount = bleDev;
         if (cart_is_loaded()) {
-            snprintf(inLine, sizeof(inLine), "F4:BLE(%d) F5:Unpair F6:WiFi F7:EjCRT", bleDev);
+            snprintf(inLine, sizeof(inLine), "F3:Sav F4:BLE(%d) F5:Unp F6:WiFi F7:Ej", bleDev);
         } else {
-            snprintf(inLine, sizeof(inLine), "F4:In:BLE(%d) F5:Unpair F6:WiFi", bleDev);
+            snprintf(inLine, sizeof(inLine), "F3:Sav F4:BLE(%d) F5:Unpair F6:WiFi", bleDev);
         }
     } else {
         if (cart_is_loaded()) {
-            snprintf(inLine, sizeof(inLine), "F4:In:PS/2 F6:WiFi F7:EjCRT");
+            snprintf(inLine, sizeof(inLine), "F3:Sav F4:PS/2 F6:WiFi F7:EjCRT");
         } else {
-            snprintf(inLine, sizeof(inLine), "F4:In:PS/2 F6:WiFi  ENTER:Open/Run");
+            snprintf(inLine, sizeof(inLine), "F3:Sav F4:In:PS/2 F6:WiFi ENTER:Load");
         }
     }
     osd_print(1, 22, inLine, 13, 6);
@@ -1380,6 +1453,63 @@ static void handle_osd_input(fabgl::Keyboard * kb)
         return;
     }
 
+    if (s_browserView == VIEW_STATES) {
+        if (s_stateUiDirty) {
+            s_stateUiDirty = false;
+            render_states_osd();
+        }
+        fabgl::VirtualKeyItem item;
+        bool redrawStates = false;
+        while (kb->virtualKeyAvailable() > 0) {
+            if (!kb->getNextVirtualKey(&item, 0)) {
+                break;
+            }
+            if (!item.down) {
+                continue;
+            }
+            if (item.vk == fabgl::VK_ESCAPE || item.vk == fabgl::VK_BACKSPACE || item.vk == fabgl::VK_F3) {
+                scan_sd_directory();
+                render_osd_menu();
+                return;
+            }
+            if (item.vk == fabgl::VK_UP || item.vk == fabgl::VK_KP_UP) {
+                if (s_stateSlot > 0) {
+                    --s_stateSlot;
+                    redrawStates = true;
+                }
+            } else if (item.vk == fabgl::VK_DOWN || item.vk == fabgl::VK_KP_DOWN) {
+                if (s_stateSlot + 1 < SAVESTATE_NUM_SLOTS) {
+                    ++s_stateSlot;
+                    redrawStates = true;
+                }
+            } else if (s_stateReqOp == 0) {
+                const char ch = (char)tolower((unsigned char)item.ASCII);
+                if (ch == 's' || item.vk == fabgl::VK_RETURN || item.vk == fabgl::VK_KP_ENTER) {
+                    snprintf(s_statusMsg, sizeof(s_statusMsg), "Saving Slot %d...", s_stateSlot + 1);
+                    s_stateReqSlot     = s_stateSlot + 1;
+                    s_stateReqCloseOsd = false;
+                    s_stateReqOp       = 1;
+                    redrawStates       = true;
+                } else if (ch == 'l') {
+                    snprintf(s_statusMsg, sizeof(s_statusMsg), "Loading Slot %d...", s_stateSlot + 1);
+                    s_stateReqSlot     = s_stateSlot + 1;
+                    s_stateReqCloseOsd = true;
+                    s_stateReqOp       = 2;
+                    redrawStates       = true;
+                } else if (item.vk == fabgl::VK_DELETE || ch == 'd') {
+                    s_stateReqSlot     = s_stateSlot + 1;
+                    s_stateReqCloseOsd = false;
+                    s_stateReqOp       = 3;
+                    redrawStates       = true;
+                }
+            }
+        }
+        if (redrawStates) {
+            render_states_osd();
+        }
+        return;
+    }
+
     fabgl::VirtualKeyItem item;
     bool needRedraw = false;
     if (s_useBleInput) {
@@ -1401,6 +1531,17 @@ static void handle_osd_input(fabgl::Keyboard * kb)
             case fabgl::VK_ESCAPE:
                 s_osdVisible = false;
                 kb->emptyVirtualKeyQueue();
+                return;
+
+            case fabgl::VK_F3:
+                if (!s_sdMounted && !mount_sdcard()) {
+                    snprintf(s_statusMsg, sizeof(s_statusMsg), "SD card not mounted!");
+                    needRedraw = true;
+                    break;
+                }
+                s_browserView = VIEW_STATES;
+                snprintf(s_statusMsg, sizeof(s_statusMsg), "Select slot & press S/L/DEL");
+                render_states_osd();
                 return;
 
             case fabgl::VK_F4:
@@ -1968,6 +2109,27 @@ void c64_bridge_poll_input(void)
     }
     s_prevCtrlAltDel = ctrlAltDel;
 
+    /* Left Alt + F5 -> Quick Save (Slot 1), Left Alt + F9 -> Quick Load (Slot 1) */
+    const bool lAltDown  = kb->isVKDown(fabgl::VK_LALT);
+    const bool quickSave = lAltDown && kb->isVKDown(fabgl::VK_F5);
+    const bool quickLoad = lAltDown && kb->isVKDown(fabgl::VK_F9);
+    if (quickSave && !s_prevQuickSave && s_stateReqOp == 0) {
+        s_prevQuickSave    = true;
+        s_stateReqSlot     = 1;
+        s_stateReqCloseOsd = false;
+        s_stateReqOp       = 1;
+        return;
+    }
+    s_prevQuickSave = quickSave;
+    if (quickLoad && !s_prevQuickLoad && s_stateReqOp == 0) {
+        s_prevQuickLoad    = true;
+        s_stateReqSlot     = 1;
+        s_stateReqCloseOsd = false;
+        s_stateReqOp       = 2;
+        return;
+    }
+    s_prevQuickLoad = quickLoad;
+
     update_c64_keyboard_and_joy(kb);
 }
 
@@ -1998,6 +2160,69 @@ bool c64_bridge_consume_cold_reset(void)
         return true;
     }
     return false;
+}
+
+void c64_bridge_service_state_ops(void)
+{
+    const int op = s_stateReqOp;
+    if (op == 0) {
+        return;
+    }
+    const int  slot     = s_stateReqSlot;
+    const bool closeOsd = s_stateReqCloseOsd;
+
+    if (!s_sdMounted && !mount_sdcard()) {
+        snprintf(s_statusMsg, sizeof(s_statusMsg), "SD card not mounted!");
+        s_stateReqOp   = 0;
+        s_stateUiDirty = true;
+        return;
+    }
+
+    mkdir("/sdcard/saves", 0775);
+    char path[256];
+    savestate_build_slot_path("/sdcard/saves", active_game_label(), slot, path, sizeof(path));
+
+    char errMsg[41] = {0};
+    if (op == 1) {
+        if (savestate_save_file(path, errMsg, sizeof(errMsg))) {
+            snprintf(s_statusMsg, sizeof(s_statusMsg), "Saved Slot %d OK", slot);
+            ESP_LOGI(TAG, "Saved state slot %d: %s", slot, path);
+        } else {
+            snprintf(s_statusMsg, sizeof(s_statusMsg), "%.40s", errMsg[0] ? errMsg : "Save failed");
+            ESP_LOGE(TAG, "Save state failed (%s): %s", path, s_statusMsg);
+        }
+        s_stateUiDirty = true;
+    } else if (op == 2) {
+        if (savestate_load_file(path, errMsg, sizeof(errMsg))) {
+            s_hasPendingPrg = false;
+            snprintf(s_statusMsg, sizeof(s_statusMsg), "Loaded Slot %d OK", slot);
+            ESP_LOGI(TAG, "Loaded state slot %d: %s", slot, path);
+            if (closeOsd) {
+                fabgl::Keyboard * kb = fabgl::PS2Controller::keyboard();
+                if (kb) {
+                    kb->emptyVirtualKeyQueue();
+                }
+                s_browserView = VIEW_SD_DIR;
+                s_osdVisible  = false;
+            } else {
+                s_stateUiDirty = true;
+            }
+        } else {
+            snprintf(s_statusMsg, sizeof(s_statusMsg), "%.40s", errMsg[0] ? errMsg : "Load failed");
+            ESP_LOGE(TAG, "Load state failed (%s): %s", path, s_statusMsg);
+            s_stateUiDirty = true;
+        }
+    } else if (op == 3) {
+        if (unlink(path) == 0) {
+            snprintf(s_statusMsg, sizeof(s_statusMsg), "Deleted Slot %d", slot);
+            ESP_LOGI(TAG, "Deleted state slot %d: %s", slot, path);
+        } else {
+            snprintf(s_statusMsg, sizeof(s_statusMsg), "Slot %d already empty", slot);
+        }
+        s_stateUiDirty = true;
+    }
+
+    s_stateReqOp = 0;
 }
 
 const char * c64_bridge_selected_file(void)
