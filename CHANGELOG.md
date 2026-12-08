@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and firmware versioning is tracked in [`version.txt`](version.txt).
 
+## [0.9] - 2026-12-08
+
+### Added
+- **C64 Wireless Mode (Bluetooth LE Keyboard & Mouse)** via **FabGL2 v2.0.0** `fabgl::BLEHIDHost` ([`main/c64_fabgl_bridge.cpp`](main/c64_fabgl_bridge.cpp)):
+  - Toggle input mode between wired **PS/2** (default) and **BLE Wireless** using **`F4`** inside the `F12` OSD menu (persisted in NVS under `c64cfg/ble_in`, triggers an automatic reboot to cleanly reconfigure the ULP PS/2 vs. virtual BLE ports).
+  - Live connected BLE HID device counter (`F4:In:BLE(n)` / `F4:BLE(n)`) and **`F5` (`Unpair`)** inside the OSD menu calling `BLEHIDHost::forgetDevices()` (supports Just Works pairing and persistent NVS bonding).
+  - Frees unused Bluetooth controller/host memory via `esp_bt_mem_release(ESP_BT_MODE_BTDM)` automatically when booting in PS/2 mode.
+  - Added dual failsafe PS/2 recovery before BLE init: hold **`BOOT` (`GPIO 0`)** at power-on or place an empty `/sdcard/ps2.txt` file on MicroSD (auto-deleted after reverting).
+  - Configured Core-0 BLE-only NimBLE with PSRAM allocations (`CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y`), low-speed IRAM savings (`CONFIG_BT_NIMBLE_LOW_SPEED_MODE=y`), and Wi-Fi/BLE SW coexistence (`CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y`) in [`sdkconfig.defaults`](sdkconfig.defaults).
+
+### Changed
+- Resized [`partitions.csv`](partitions.csv) (`factory` expanded from `0x100000` to `0x1E0000` (~1.875 MB); `ota_0` shifted to `0x1F0000` with size `0x200000` / 2 MB) while preserving `nvs` and `otadata` offsets to retain existing settings and Wi-Fi credentials.
+- Updated [`main/CMakeLists.txt`](main/CMakeLists.txt) (`bt` component requirement), [`ROADMAP.md`](ROADMAP.md), [`README.md`](README.md), and [`GEMINI.md`](GEMINI.md) for `v0.9`.
+- Optimized static internal memory budget for BLE + Wi-Fi coexistence: moved read-only C64 ROM tables ([`main/roms.cpp`](main/roms.cpp)) to Flash `.rodata` (+20 KB DRAM) and the 6510 execution loop ([`main/cpu.cpp`](main/cpu.cpp)) to Flash `-O2` (+16 KB IRAM), while keeping VIC-II (`vic.cpp`), `reSID` (`sid.cc`), and Core-1 `drawScanlineISR` in IRAM.
+
 ## [0.8.1] - 2026-11-29
 
 ### Fixed

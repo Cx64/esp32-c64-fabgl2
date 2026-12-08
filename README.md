@@ -9,7 +9,7 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 - **Isolated Dual-Core Architecture**:
   - **CPU1**: Dedicated 100% to `VGADirectController::ISRHandler` (`IRAM_ATTR`, 4 scanlines per callback). To prevent PSRAM cache stalls inside the VGA interrupt, completed scanlines are packed into a compact 31.25 KB 4-bit nibble index buffer in internal SRAM (`160 B/line`) and expanded on the fly via a precomputed RGB222 pair LUT—without allocating a full RGB222 framebuffer in internal DRAM.
   - **CPU0**: Configured via `CONFIG_ESP_MAIN_TASK_AFFINITY_CPU0=y` to run C64 CPU/VIC/reSID emulation, PS/2 keyboard polling, MicroSD SPI transfers, and DAC DMA.
-- **PS/2 Input with Italian & US Layouts**: Driven by `fabgl::PS2Controller` (`PS2Preset::KeyboardPort0_MousePort1`) on the ULP FSM coprocessor. Defaults to **Italian (`IT`) layout** (switchable between `IT` and `US` with `F9` in the OSD menu, saved in NVS), with full C64 8×8 keyboard matrix mapping and Joystick Port 2 emulation.
+- **PS/2 & C64 Wireless Mode (BLE HID) with Italian & US Layouts**: Driven by `fabgl::PS2Controller` (`PS2Preset::KeyboardPort0_MousePort1`) either physically on the ULP FSM coprocessor (default) or wirelessly via **FabGL2 v2.0.0** `fabgl::BLEHIDHost` (Bluetooth LE HID keyboards & mice on Core 0, toggled with **`F4`** in the `F12` OSD). Defaults to **Italian (`IT`) layout** (switchable between `IT` and `US` with `F9` in the OSD menu, saved in NVS), with full C64 8×8 keyboard matrix mapping and Joystick Port 2 emulation.
 - **OSD File Browser (`F12`), Cartridges & Virtual IEC Drive**: Browse `.prg` files, subdirectories, `.d64` (1541) / `.d81` (1581) disk images, `.t64` tape containers, and `.crt` cartridges on MicroSD (`/sdcard/c64` or `/sdcard`). Selecting a `.prg`/tape entry triggers a cold reset and injects it into C64 RAM once `READY.` appears, queuing `RUN`. `.crt` cartridges (Generic 8/16 KB/Ultimax, Simons' BASIC, Ocean Type 1, C64GS, Dinamic, Magic Desk, and EasyFlash up to 1 MB) bank directly out of PSRAM with `F7` / `[EJECT CRT]` ejection. Multi-file disk/tape titles are served via Virtual 1541/1581 IEC Device 8 & Kernal traps (`LOAD`, `OPEN`/`CHKIN`/`CHRIN`/`CLOSE`, directory `"$"`, and `U1`/`B-R` sector reads) backed by a **PSRAM disk image cache** (~175 KB `.d64` / 800 KB `.d81` buffered once on mount).
 - **ESP-IDF v6 Continuous DAC Audio**: Mono output strictly on **`GPIO 25`** (`DAC_CHANNEL_MASK_CH0`, `DAC_DIGI_CLK_SRC_DEFAULT`) via `driver/dac_continuous.h` so it never conflicts with the VGA APLL or PS/2 Mouse `CLK` (`GPIO 26`).
 - **On-Demand Wi-Fi Web File Manager (`F6` in OSD)**: Start a lightweight Core-0 HTTP file server right from the `F12` menu to upload (drag & drop), download, rename, create folders, and delete files on MicroSD from any PC or phone browser—without removing the SD card from the enclosure. Connects to your home Wi-Fi (configured in the Web UI or `/sdcard/wifi.txt`) or falls back automatically to SoftAP (`C64-VGA32` / `commodore64` at `http://192.168.4.1`), and shuts down completely on exit (`0%` overhead during emulation).
@@ -58,6 +58,8 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 | **`Left` / `Right` / `PgUp` / `PgDn`** | Jump 10 items |
 | **`Enter`** | Open folder or `.d64`/`.d81`/`.t64` image / mount `.crt` / load and run `.prg` |
 | **`Backspace`** | Go back to parent folder / exit `.d64`/`.d81`/`.t64` view |
+| **`F4`** | Toggle Input Mode (**`PS/2`** ↔ **`BLE`** Wireless, persisted in NVS, reboots) |
+| **`F5`** | Forget bonded BLE devices (`Unpair`) in BLE mode / Force SoftAP inside Wi-Fi view |
 | **`F6`** | Open / stop On-Demand Wi-Fi Web File Manager (`F5` forces SoftAP) |
 | **`F7`** | Eject active `.crt` cartridge and cold-reset to BASIC |
 | **`F8`** | Toggle 5-second serial `Perf:` telemetry (`OFF` ↔ `ON`, persisted in NVS) |
@@ -117,8 +119,8 @@ Defined in [`partitions.csv`](partitions.csv) for 4 MB Flash and compatible with
 | :--- | :--- | :--- | :--- | :--- |
 | `nvs` | `data` | `nvs` | `0x9000` | `0x5000` (20 KB) |
 | `otadata` | `data` | `ota` | `0xe000` | `0x2000` (8 KB) |
-| `factory` | `app` | `factory` | `0x10000` | `0x100000` (1 MB) |
-| `ota_0` | `app` | `ota_0` | `0x110000` | `0x2E0000` (~2.87 MB) |
+| `factory` | `app` | `factory` | `0x10000` | `0x1E0000` (~1.875 MB) |
+| `ota_0` | `app` | `ota_0` | `0x1F0000` | `0x200000` (2 MB) |
 
 ## Versioning
 
@@ -130,8 +132,8 @@ The firmware version is tracked in [`version.txt`](version.txt), which ESP-IDF a
 - [`version.txt`](version.txt) — Application version string read by ESP-IDF at build time
 - [`CHANGELOG.md`](CHANGELOG.md) — Release history and changelog
 - [`ROADMAP.md`](ROADMAP.md) — Planned features and future enhancements
-- [`sdkconfig.defaults`](sdkconfig.defaults) — Default configuration (4 MB Flash, PSRAM + rev1 cache workaround, `CPU0` main task affinity, ULP FSM, FATFS LFN)
-- [`partitions.csv`](partitions.csv) — Custom 4 MB partition table (`factory` + `ota_0`)
+- [`sdkconfig.defaults`](sdkconfig.defaults) — Default configuration (4 MB Flash, PSRAM + rev1 cache workaround, `CPU0` main task affinity, ULP FSM, FATFS LFN, Core-0 Wi-Fi/NimBLE + SW coexistence)
+- [`partitions.csv`](partitions.csv) — Custom 4 MB partition table (`factory` 1.875 MB + `ota_0` 2 MB)
 - [`GEMINI.md`](GEMINI.md) — Hardware and architectural constraints for TTGO VGA32
 - [`main/c64_fabgl_bridge.h`](main/c64_fabgl_bridge.h) / [`main/c64_fabgl_bridge.cpp`](main/c64_fabgl_bridge.cpp) — FabGL2 VGA/PS2 bridge, OSD browser, `.prg`/`.d64`/`.d81`/`.t64` loader, MicroSD SPI mount, and `dac_continuous` audio output
 - [`main/cartridge.h`](main/cartridge.h) / [`main/cartridge.cpp`](main/cartridge.cpp) — `.CRT` cartridge parser and PSRAM mapper engine (Generic, Simons' BASIC, Ocean Type 1, C64GS, Dinamic, Magic Desk, EasyFlash)

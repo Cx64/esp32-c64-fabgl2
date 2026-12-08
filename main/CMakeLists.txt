@@ -55,6 +55,7 @@ idf_component_register(
         esp_netif
         esp_event
         esp_http_server
+        bt
 )
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE VERSION="0.16")

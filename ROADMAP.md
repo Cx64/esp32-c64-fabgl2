@@ -32,6 +32,10 @@ Planned and candidate enhancements for **esp32-c64-fabgl2** on the **LilyGO TTGO
 - Wi-Fi AP/STA HTTP file manager toggled via `F6` inside the `F12` OSD—and **completely stopped during emulation** so Wi-Fi imposes zero CPU, IRAM, or audio/VGA timing overhead.
 - Supports home Wi-Fi STA credentials (NVS `c64wifi` or `/sdcard/wifi.txt`) with 10-second fallback to SoftAP (`C64-VGA32` / `commodore64` at `http://192.168.4.1`), multi-file drag-and-drop uploads, downloads, rename, mkdir, and delete without removing the card from the LEGO enclosure.
 
-### 8. Bluetooth Gamepad Support (BLE / Classic)
-- Add wireless gamepad support (e.g., 8BitDo or standard BLE HID controllers) mapped to C64 Joystick Ports 1 & 2.
-- Requires profiling the ESP32 Bluetooth stack's internal DRAM/IRAM footprint alongside PSRAM, VGA DMA, and `reSID` budgets.
+### 8. ~~C64 Wireless Mode (Bluetooth LE Keyboard & Mouse)~~ *(Implemented in v0.9)*
+- Uses **FabGL2 v2.0.0** `BLEHIDHost` (NimBLE BLE-only host & controller pinned to Core 0, PSRAM dynamic allocations, Just Works pairing, persistent NVS bonding) to map Bluetooth LE HID keyboards and mice onto `PS2Controller`'s virtual ports.
+- Toggled between **PS/2** and **BLE Wireless** via **`F4`** inside the `F12` OSD menu (persisted in NVS `c64cfg/ble_in` and applied cleanly across reboot), with **`F5`** (`Unpair`) calling `BLEHIDHost::forgetDevices()`, a live connected-device counter in the OSD, automatic `esp_bt_mem_release(ESP_BT_MODE_BTDM)` when running in PS/2 mode, and failsafe PS/2 recovery via holding `BOOT` (`GPIO 0`) at power-on or creating `/sdcard/ps2.txt`.
+
+### 9. Bluetooth Gamepad Support (BLE / Classic)
+- Add wireless gamepad support (e.g., 8BitDo or standard BLE HID controllers) mapped to C64 Joystick Ports 1 & 2, building on FabGL2 v2.0.0's NimBLE / `BLEHIDHost` HID report parser.
+- Requires profiling internal DRAM/IRAM headroom alongside PSRAM, VGA DMA, and `reSID` budgets.

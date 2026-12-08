@@ -7,6 +7,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -17,6 +18,7 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_app_desc.h"
+#include "esp_bt.h"
 #include "esp_timer.h"
 #include "esp_vfs_fat.h"
 #include "nvs.h"
@@ -30,6 +32,7 @@
 #include "fabgl.h"
 #include "dispdrivers/vgadirectcontroller.h"
 #include "comdrivers/ps2controller.h"
+#include "comdrivers/blehidhost.h"
 #include "devdrivers/keyboard.h"
 #include "devdrivers/kbdlayouts.h"
 
@@ -78,6 +81,8 @@ DRAM_ATTR static volatile bool      s_osdVisible = false;
 static bool s_useItalianLayout = true;  // Default: Italian PS/2 keyboard layout
 static bool s_use60HzVga       = true;  // Default: QVGA_320x240_60Hz (320x200 viewport); false = VGA_320x200_75Hz
 static bool s_perfLogEnabled   = false; // Default: OFF (toggle via F8 in OSD, persisted in NVS)
+static bool s_useBleInput      = false; // Default: PS/2 (toggle via F4 in OSD, persisted in NVS)
+static int  s_lastBleConnCount = -1;    // Track connected BLE HID devices for live OSD refresh
 
 /* Default 16-color C64 palette quantized to 2 bits per channel (RGB222) */
 static const uint8_t s_defaultC64RGB222[16][3] = {
@@ -198,6 +203,7 @@ static void load_preferences(void)
         uint8_t kbdIt   = 1;
         uint8_t vgaHz   = 60;
         uint8_t perfLog = 0;
+        uint8_t bleIn   = 0;
         if (nvs_get_u8(h, "kbd_it", &kbdIt) == ESP_OK) {
             s_useItalianLayout = (kbdIt != 0);
         }
@@ -206,6 +212,9 @@ static void load_preferences(void)
         }
         if (nvs_get_u8(h, "perf_log", &perfLog) == ESP_OK) {
             s_perfLogEnabled = (perfLog != 0);
+        }
+        if (nvs_get_u8(h, "ble_in", &bleIn) == ESP_OK) {
+            s_useBleInput = (bleIn != 0);
         }
         nvs_close(h);
     }
@@ -218,6 +227,7 @@ static void save_preferences(void)
         nvs_set_u8(h, "kbd_it", s_useItalianLayout ? 1 : 0);
         nvs_set_u8(h, "vga_hz", s_use60HzVga ? 60 : 75);
         nvs_set_u8(h, "perf_log", s_perfLogEnabled ? 1 : 0);
+        nvs_set_u8(h, "ble_in", s_useBleInput ? 1 : 0);
         nvs_commit(h);
         nvs_close(h);
     }
@@ -985,11 +995,7 @@ static void scan_sd_directory(void)
     if (s_entryCount > 1) {
         qsort(s_entries, s_entryCount, sizeof(BrowserEntry), compare_entries);
     }
-    if (cart_is_loaded()) {
-        snprintf(s_statusMsg, sizeof(s_statusMsg), "F6:WiFi F7:EjCRT | ENTER:Load");
-    } else {
-        snprintf(s_statusMsg, sizeof(s_statusMsg), "F6:WiFi | ENTER:Open/Run | F12:Back");
-    }
+    snprintf(s_statusMsg, sizeof(s_statusMsg), "ENTER:Open/Run | BS:Back | F12:Close");
 }
 
 static void render_wifi_osd(const WifiFilemanStatus & st)
@@ -1064,7 +1070,7 @@ static void render_osd_menu(void)
     osd_fill_row(2, '-', 14, 6);
 
     constexpr int LIST_START_ROW = 3;
-    constexpr int LIST_ROWS      = 19;
+    constexpr int LIST_ROWS      = 18;
 
     if (s_selIndex < s_topIndex) {
         s_topIndex = s_selIndex;
@@ -1102,7 +1108,24 @@ static void render_osd_menu(void)
         }
     }
 
-    osd_fill_row(22, '-', 14, 6);
+    osd_fill_row(21, '-', 14, 6);
+    char inLine[41];
+    if (s_useBleInput) {
+        const int bleDev = fabgl::BLEHIDHost::connectedDevices();
+        s_lastBleConnCount = bleDev;
+        if (cart_is_loaded()) {
+            snprintf(inLine, sizeof(inLine), "F4:BLE(%d) F5:Unpair F6:WiFi F7:EjCRT", bleDev);
+        } else {
+            snprintf(inLine, sizeof(inLine), "F4:In:BLE(%d) F5:Unpair F6:WiFi", bleDev);
+        }
+    } else {
+        if (cart_is_loaded()) {
+            snprintf(inLine, sizeof(inLine), "F4:In:PS/2 F6:WiFi F7:EjCRT");
+        } else {
+            snprintf(inLine, sizeof(inLine), "F4:In:PS/2 F6:WiFi  ENTER:Open/Run");
+        }
+    }
+    osd_print(1, 22, inLine, 13, 6);
     char cfgLine[41];
     snprintf(cfgLine, sizeof(cfgLine), "F8:Perf:%s F9:Kbd:%s F10:%s F11:J%d",
              s_perfLogEnabled ? "ON" : "OFF",
@@ -1466,6 +1489,12 @@ static void handle_osd_input(fabgl::Keyboard * kb)
 
     fabgl::VirtualKeyItem item;
     bool needRedraw = false;
+    if (s_useBleInput) {
+        const int bleDev = fabgl::BLEHIDHost::connectedDevices();
+        if (bleDev != s_lastBleConnCount) {
+            needRedraw = true;
+        }
+    }
 
     while (kb->virtualKeyAvailable() > 0) {
         if (!kb->getNextVirtualKey(&item, 0)) {
@@ -1480,6 +1509,27 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                 s_osdVisible = false;
                 kb->emptyVirtualKeyQueue();
                 return;
+
+            case fabgl::VK_F4:
+                s_useBleInput = !s_useBleInput;
+                save_preferences();
+                snprintf(s_statusMsg, sizeof(s_statusMsg), "Input -> %s! Rebooting...",
+                         s_useBleInput ? "BLE Wireless" : "PS/2");
+                render_osd_menu();
+                vTaskDelay(pdMS_TO_TICKS(800));
+                esp_restart();
+                return;
+
+            case fabgl::VK_F5:
+                if (s_useBleInput) {
+                    fabgl::BLEHIDHost::forgetDevices();
+                    s_lastBleConnCount = 0;
+                    snprintf(s_statusMsg, sizeof(s_statusMsg), "BLE devices cleared - pair now!");
+                } else {
+                    snprintf(s_statusMsg, sizeof(s_statusMsg), "F5:Unpair only in BLE mode (F4)");
+                }
+                needRedraw = true;
+                break;
 
             case fabgl::VK_UP:
             case fabgl::VK_KP_UP:
@@ -1764,20 +1814,56 @@ void c64_bridge_init(void)
     s_vgaController.setDrawScanlineCallback(drawScanlineISR, nullptr);
     apply_vga_mode_on_core1(s_use60HzVga);
 
-    /* 2. Input: fabgl::PS2Controller (Port 0 Keyboard GPIO 33/32, Port 1 Mouse GPIO 26/27) */
+    /* 2. Storage: MicroSD FAT32 on /sdcard (MOSI=12, MISO=2, CLK=14, CS=13) — SPI2 ISR on Core 0 */
+    mount_sdcard();
+
+    /* 3. Input: PS/2 (ULP FSM) or C64 Wireless Mode (BLE HID on Core 0), with PS/2 failsafe recovery */
+    if (s_useBleInput) {
+        struct stat st;
+        if (s_sdMounted && stat("/sdcard/ps2.txt", &st) == 0) {
+            s_useBleInput = false;
+            save_preferences();
+            unlink("/sdcard/ps2.txt");
+            ESP_LOGW(TAG, "Recovery file /sdcard/ps2.txt found: reverting input mode to PS/2");
+        } else {
+            gpio_config_t ioConf = {};
+            ioConf.pin_bit_mask = (1ULL << GPIO_NUM_0);
+            ioConf.mode         = GPIO_MODE_INPUT;
+            ioConf.pull_up_en   = GPIO_PULLUP_ENABLE;
+            gpio_config(&ioConf);
+            if (gpio_get_level(GPIO_NUM_0) == 0) {
+                vTaskDelay(pdMS_TO_TICKS(50));
+                if (gpio_get_level(GPIO_NUM_0) == 0) {
+                    s_useBleInput = false;
+                    save_preferences();
+                    ESP_LOGW(TAG, "BOOT/IO0 held at boot: reverting input mode to PS/2");
+                }
+            }
+        }
+    }
+
+    if (s_useBleInput) {
+        fabgl::PS2Controller::setBluetoothInput(true);
+        ESP_LOGI(TAG, "C64 Wireless Mode (BLE HID) active: put BLE keyboard/mouse in pairing mode (revert: F4 in OSD, hold IO0 at boot, or create /sdcard/ps2.txt)");
+    } else {
+        fabgl::PS2Controller::setBluetoothInput(false);
+        esp_err_t btRel = esp_bt_mem_release(ESP_BT_MODE_BTDM);
+        if (btRel == ESP_OK) {
+            ESP_LOGI(TAG, "PS/2 mode: released unused Bluetooth controller/host memory");
+        }
+    }
+
     s_ps2Controller.begin(fabgl::PS2Preset::KeyboardPort0_MousePort1, fabgl::KbdMode::CreateVirtualKeysQueue);
     if (s_ps2Controller.keyboard()) {
         s_ps2Controller.keyboard()->setLayout(s_useItalianLayout ? &fabgl::ItalianLayout : &fabgl::USLayout);
     }
 
-    /* 3. Storage: MicroSD FAT32 on /sdcard (MOSI=12, MISO=2, CLK=14, CS=13) — SPI2 ISR on Core 0 */
-    mount_sdcard();
-
     /* 4. Audio: DAC Continuous mono ONLY on GPIO 25 (DAC_CHANNEL_MASK_CH0) @ 22050 Hz — I2S0 ISR on Core 0 */
     c64_bridge_audio_init(C64_AUDIO_SAMPLERATE);
 
-    ESP_LOGI(TAG, "Bridge ready: VGA %s (Core 1 ISR isolated), PS/2=%s, SD=%s, DAC=GPIO25@22050Hz",
+    ESP_LOGI(TAG, "Bridge ready: VGA %s (Core 1 ISR isolated), Input=%s(%s), SD=%s, DAC=GPIO25@22050Hz",
              s_use60HzVga ? "320x240@60Hz(320x200)" : "320x200@75Hz",
+             s_useBleInput ? "BLE" : "PS/2",
              s_useItalianLayout ? "IT" : "US",
              s_sdMounted ? "mounted" : "not present");
 }

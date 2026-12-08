@@ -97,7 +97,7 @@ static __attribute__((noinline)) void write6502_io(uint16_t address, uint8_t val
 /* =========================================================================
  * Inline IRAM PLA Read / Write ($A000..$FFFF + Cartridges + $00/$01 Port)
  * ========================================================================= */
-static __attribute__((noinline)) uint8_t IRAM_ATTR read6502_hi(uint16_t address)
+static __attribute__((noinline)) uint8_t read6502_hi(uint16_t address)
 {
     if (__builtin_expect(cpu._exrom && !cpu._game, 0)) {
         if (address >= 0xE000u) {
@@ -155,7 +155,7 @@ static inline __attribute__((always_inline)) uint8_t rd6502(uint16_t address, co
     return read6502_hi(address);
 }
 
-static __attribute__((noinline)) void IRAM_ATTR write6502_slow(uint16_t address, uint8_t value)
+static __attribute__((noinline)) void write6502_slow(uint16_t address, uint8_t value)
 {
     if (address < 0x0100u) {
         cpu.RAM[address] = value;
@@ -228,7 +228,7 @@ static inline __attribute__((always_inline)) void cia_clock_fast(int ticks)
     }
 }
 
-void IRAM_ATTR cia_clockt(int ticks)
+void cia_clockt(int ticks)
 {
     cia_clock_fast(ticks);
 }
@@ -622,7 +622,7 @@ static __attribute__((noinline)) void cpu_do_irq_cold(uint16_t & pc, uint8_t & s
 
 #define NEXT_OP() goto next_op;
 
-void IRAM_ATTR cpu_clock(int cycles)
+void cpu_clock(int cycles)
 {
     int c = cpu.cyclesPending + cycles;
     if (c <= 0) {
