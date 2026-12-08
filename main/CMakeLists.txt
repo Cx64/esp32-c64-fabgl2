@@ -8,6 +8,7 @@ idf_component_register(
         "c64_fabgl_bridge.cpp"
         "cartridge.cpp"
         "savestate.cpp"
+        "disk_writer.cpp"
         "wifi_fileman.cpp"
         "c64.cpp"
         "cia1.cpp"

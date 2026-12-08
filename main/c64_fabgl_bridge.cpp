@@ -44,6 +44,7 @@ extern "C" {
 #include "savestate.h"
 #include "wifi_fileman.h"
 #include "c64_media_utils.h"
+#include "disk_writer.h"
 
 static const char * TAG = "c64_bridge";
 
@@ -620,6 +621,97 @@ static bool disk_read_sector(const char * path, bool isD81, uint8_t track, uint8
     }
     ok = (fseek(f, ofs, SEEK_SET) == 0 && fread(out256, 1, 256, f) == 256);
     fclose(f);
+    return ok;
+}
+
+struct BridgeDiskIoCtx {
+    const char * path;
+    bool         isD81;
+    FILE *       fp;
+};
+
+static bool rw_disk_read_cb(void * ctx, uint8_t track, uint8_t sector, uint8_t out256[256])
+{
+    BridgeDiskIoCtx * c = static_cast<BridgeDiskIoCtx *>(ctx);
+    if (!c || !c->path || !out256) {
+        return false;
+    }
+    const long ofs = disk_track_sector_offset(c->isD81, track, sector);
+    if (ofs < 0) {
+        return false;
+    }
+    bool hit = false;
+    if (s_diskCacheMutex) {
+        xSemaphoreTake(s_diskCacheMutex, portMAX_DELAY);
+    }
+    if (s_diskCacheData && strcmp(s_diskCachePath, c->path) == 0 && ((uint32_t)ofs + 256u) <= s_diskCacheSize) {
+        memcpy(out256, s_diskCacheData + (uint32_t)ofs, 256);
+        hit = true;
+    }
+    if (s_diskCacheMutex) {
+        xSemaphoreGive(s_diskCacheMutex);
+    }
+    if (hit) {
+        return true;
+    }
+    if (!c->fp) {
+        return false;
+    }
+    fflush(c->fp);
+    return (fseek(c->fp, ofs, SEEK_SET) == 0 && fread(out256, 1, 256, c->fp) == 256);
+}
+
+static bool rw_disk_write_cb(void * ctx, uint8_t track, uint8_t sector, const uint8_t in256[256])
+{
+    BridgeDiskIoCtx * c = static_cast<BridgeDiskIoCtx *>(ctx);
+    if (!c || !c->path || !c->fp || !in256) {
+        return false;
+    }
+    const long ofs = disk_track_sector_offset(c->isD81, track, sector);
+    if (ofs < 0) {
+        return false;
+    }
+    if (fseek(c->fp, ofs, SEEK_SET) != 0 || fwrite(in256, 1, 256, c->fp) != 256 || fflush(c->fp) != 0) {
+        return false;
+    }
+    if (s_diskCacheMutex) {
+        xSemaphoreTake(s_diskCacheMutex, portMAX_DELAY);
+    }
+    if (s_diskCacheData && strcmp(s_diskCachePath, c->path) == 0 && ((uint32_t)ofs + 256u) <= s_diskCacheSize) {
+        memcpy(s_diskCacheData + (uint32_t)ofs, in256, 256);
+    }
+    if (s_diskCacheMutex) {
+        xSemaphoreGive(s_diskCacheMutex);
+    }
+    return true;
+}
+
+static bool disk_write_sector(const char * path, bool isD81, uint8_t track, uint8_t sector, const uint8_t in256[256])
+{
+    if (!path || path[0] == '\0' || !in256) {
+        return false;
+    }
+    const long ofs = disk_track_sector_offset(isD81, track, sector);
+    if (ofs < 0) {
+        return false;
+    }
+    FILE * f = fopen(path, "r+b");
+    if (!f) {
+        return false;
+    }
+    const bool ok = (fseek(f, ofs, SEEK_SET) == 0 && fwrite(in256, 1, 256, f) == 256 && fflush(f) == 0);
+    fclose(f);
+    if (ok) {
+        if (s_diskCacheMutex) {
+            xSemaphoreTake(s_diskCacheMutex, portMAX_DELAY);
+        }
+        if (s_diskCacheData && strcmp(s_diskCachePath, path) == 0 && ((uint32_t)ofs + 256u) <= s_diskCacheSize) {
+            memcpy(s_diskCacheData + (uint32_t)ofs, in256, 256);
+        }
+        if (s_diskCacheMutex) {
+            xSemaphoreGive(s_diskCacheMutex);
+        }
+    }
     return ok;
 }
 
@@ -2590,14 +2682,20 @@ int c64_bridge_kernal_load(const char * req_name,
 }
 
 /* =========================================================================
- * Virtual 1541 IEC Device 8 (OPEN / CHKIN / CHRIN / GET# / U1 / B-R / $)
+ * Virtual 1541 IEC Device 8 (OPEN / CHKIN / CHRIN / GET# / U1 / U2 / B-R / B-W / $)
  * ========================================================================= */
 struct IecChannel {
     bool      open;
     bool      isDirectBuf;
+    bool      writeMode;
     uint8_t * data;
     uint32_t  len;
+    uint32_t  cap;
     uint32_t  pos;
+    uint8_t   writeType;
+    bool      writeReplace;
+    uint8_t   writeName[17];
+    uint8_t   writeNameLen;
 };
 
 static IecChannel s_iecCh[16]     = {};
@@ -2630,17 +2728,186 @@ static void iec_set_error(const char * msg)
     s_iecErrPos      = 0;
 }
 
+static const char * disk_err_to_iec_msg(C64DiskErr err)
+{
+    switch (err) {
+    case C64_DISK_OK:            return "00, OK,00,00\r";
+    case C64_DISK_ERR_SYNTAX:    return "30,SYNTAX ERROR,00,00\r";
+    case C64_DISK_ERR_NOT_FOUND: return "62, FILE NOT FOUND,00,00\r";
+    case C64_DISK_ERR_EXISTS:    return "63,FILE EXISTS,00,00\r";
+    case C64_DISK_ERR_FULL:      return "72,DISK FULL,00,00\r";
+    case C64_DISK_ERR_IO:
+    default:                     return "74,DRIVE NOT READY,00,00\r";
+    }
+}
+
+static const char * cbm_type_ext(uint8_t fileType)
+{
+    switch (fileType) {
+    case 1:  return ".seq";
+    case 3:  return ".usr";
+    case 2:
+    default: return ".prg";
+    }
+}
+
+static void iec_flush_write_channel(IecChannel & ch)
+{
+    ch.writeMode = false;
+    if (ch.writeNameLen == 0) {
+        return;
+    }
+
+    char logName[32];
+    const uint8_t nLog = (ch.writeNameLen < sizeof(logName) - 1) ? ch.writeNameLen : (uint8_t)(sizeof(logName) - 1);
+    for (uint8_t i = 0; i < nLog; ++i) {
+        const uint8_t c = petscii_norm(ch.writeName[i]);
+        logName[i] = (c >= 0x20 && c < 0x7F) ? (char)c : '.';
+    }
+    logName[nLog] = '\0';
+
+    if (s_mountedD64[0] != '\0') {
+        disk_cache_ensure(s_mountedD64);
+        FILE * fp = fopen(s_mountedD64, "r+b");
+        if (!fp) {
+            iec_set_error("74,DRIVE NOT READY,00,00\r");
+            return;
+        }
+        BridgeDiskIoCtx ctx = { s_mountedD64, disk_is_d81(s_mountedD64), fp };
+        uint16_t blocks = 0;
+        const C64DiskErr err = c64_disk_write_file(
+            ctx.isD81, rw_disk_read_cb, rw_disk_write_cb, &ctx,
+            ch.writeName, ch.writeNameLen, ch.writeType, ch.writeReplace,
+            nullptr, 0, ch.data, ch.len, &blocks
+        );
+        fclose(fp);
+        iec_set_error(disk_err_to_iec_msg(err));
+        ESP_LOGI(TAG, "IEC WRITE \"%s\" -> %s (%u bytes, %u blocks, err=%d)",
+                 logName, ctx.isD81 ? "D81" : "D64", (unsigned)ch.len, (unsigned)blocks, (int)err);
+        return;
+    }
+
+    if (!s_sdMounted) {
+        iec_set_error("74,DRIVE NOT READY,00,00\r");
+        return;
+    }
+
+    char savedPath[384] = {};
+    if (c64_save_standalone_file(s_curDir, ch.writeName, ch.writeNameLen,
+                                 cbm_type_ext(ch.writeType),
+                                 nullptr, 0, ch.data, ch.len,
+                                 savedPath, sizeof(savedPath))) {
+        iec_set_error("00, OK,00,00\r");
+        ESP_LOGI(TAG, "IEC WRITE \"%s\" -> SD \"%s\" (%u bytes)", logName, savedPath, (unsigned)ch.len);
+    } else {
+        iec_set_error("74,DRIVE NOT READY,00,00\r");
+    }
+}
+
 static void iec_close_channel(uint8_t sa)
 {
     IecChannel & ch = s_iecCh[sa & 0x0F];
+    if (ch.open && ch.writeMode) {
+        iec_flush_write_channel(ch);
+    }
     if (ch.data) {
         free(ch.data);
         ch.data = nullptr;
     }
-    ch.open        = false;
-    ch.isDirectBuf = false;
-    ch.len         = 0;
-    ch.pos         = 0;
+    ch.open         = false;
+    ch.isDirectBuf  = false;
+    ch.writeMode    = false;
+    ch.len          = 0;
+    ch.cap          = 0;
+    ch.pos          = 0;
+    ch.writeType    = 0;
+    ch.writeReplace = false;
+    ch.writeNameLen = 0;
+    ch.writeName[0] = '\0';
+}
+
+int c64_bridge_kernal_save(const char *    req_name,
+                           uint8_t         req_len,
+                           uint8_t         secondary_addr,
+                           uint16_t        start_addr,
+                           uint32_t        data_len,
+                           const uint8_t * ram64k)
+{
+    (void)secondary_addr;
+    if (!ram64k || !req_name || req_len == 0) {
+        iec_set_error("34,SYNTAX ERROR,00,00\r");
+        return -2;
+    }
+
+    C64SaveSpec spec = {};
+    if (!c64_parse_cbm_save_spec(req_name, req_len, 2, &spec)) {
+        iec_set_error("34,SYNTAX ERROR,00,00\r");
+        return -2;
+    }
+
+    const uint32_t maxMem = 65536u - (uint32_t)start_addr;
+    if (data_len > maxMem) {
+        data_len = maxMem;
+    }
+
+    char logName[32];
+    const uint8_t nLog = (spec.nameLen < sizeof(logName) - 1) ? spec.nameLen : (uint8_t)(sizeof(logName) - 1);
+    for (uint8_t i = 0; i < nLog; ++i) {
+        const uint8_t c = petscii_norm(spec.petsciiName[i]);
+        logName[i] = (c >= 0x20 && c < 0x7F) ? (char)c : '.';
+    }
+    logName[nLog] = '\0';
+
+    const uint8_t prgHdr[2] = {
+        (uint8_t)(start_addr & 0xFFu),
+        (uint8_t)((start_addr >> 8) & 0xFFu)
+    };
+
+    if (s_mountedD64[0] != '\0') {
+        disk_cache_ensure(s_mountedD64);
+        FILE * fp = fopen(s_mountedD64, "r+b");
+        if (!fp) {
+            iec_set_error("74,DRIVE NOT READY,00,00\r");
+            return -3;
+        }
+        BridgeDiskIoCtx ctx = { s_mountedD64, disk_is_d81(s_mountedD64), fp };
+        uint16_t blocks = 0;
+        const C64DiskErr err = c64_disk_write_file(
+            ctx.isD81, rw_disk_read_cb, rw_disk_write_cb, &ctx,
+            spec.petsciiName, spec.nameLen, spec.fileType, spec.replace,
+            prgHdr, sizeof(prgHdr), &ram64k[start_addr], data_len, &blocks
+        );
+        fclose(fp);
+        iec_set_error(disk_err_to_iec_msg(err));
+        if (err == C64_DISK_OK) {
+            ESP_LOGI(TAG, "KERNAL SAVE \"%s\"%s -> %s $%04X..$%04X (%u bytes, %u blocks)",
+                     logName, spec.replace ? " [@]" : "",
+                     ctx.isD81 ? "D81" : "D64",
+                     start_addr, (uint16_t)(start_addr + data_len),
+                     (unsigned)data_len, (unsigned)blocks);
+            return 0;
+        }
+        ESP_LOGW(TAG, "KERNAL SAVE \"%s\" -> %s failed (err=%d)",
+                 logName, ctx.isD81 ? "D81" : "D64", (int)err);
+        return -4;
+    }
+
+    if (!s_sdMounted) {
+        iec_set_error("74,DRIVE NOT READY,00,00\r");
+        return -3;
+    }
+
+    char savedPath[384] = {};
+    if (!c64_save_standalone_file(s_curDir, spec.petsciiName, spec.nameLen, ".prg",
+                                  prgHdr, sizeof(prgHdr), &ram64k[start_addr], data_len,
+                                  savedPath, sizeof(savedPath))) {
+        iec_set_error("74,DRIVE NOT READY,00,00\r");
+        return -4;
+    }
+    iec_set_error("00, OK,00,00\r");
+    ESP_LOGI(TAG, "KERNAL SAVE \"%s\" -> SD \"%s\" ($%04X..$%04X, %u bytes)",
+             logName, savedPath, start_addr, (uint16_t)(start_addr + data_len), (unsigned)data_len);
+    return 0;
 }
 
 static void iec_sanitize_log(const char * in, uint8_t len, char * out, size_t outCap)
@@ -2885,15 +3152,91 @@ static void iec_open_channel(uint8_t sa)
         memset(buf, 0, 256);
         s_iecCh[sa].data        = buf;
         s_iecCh[sa].len         = 256;
+        s_iecCh[sa].cap         = 256;
         s_iecCh[sa].pos         = 0;
         s_iecCh[sa].isDirectBuf = true;
+        s_iecCh[sa].writeMode   = false;
         s_iecCh[sa].open        = true;
         iec_set_error("00, OK,00,00\r");
         ESP_LOGI(TAG, "IEC OPEN sa=%u name=\"%s\" -> direct buffer", (unsigned)sa, logName);
         return;
     }
 
+    if (s_iecNameBuf[0] != '$') {
+        C64SaveSpec spec = {};
+        if (c64_parse_cbm_save_spec(s_iecNameBuf, s_iecNameLen, (sa <= 1) ? 2 : 1, &spec) &&
+            (sa == 1 || spec.isWrite)) {
+            if (s_mountedD64[0] == '\0' && !s_sdMounted) {
+                iec_set_error("74,DRIVE NOT READY,00,00\r");
+                return;
+            }
+            constexpr uint32_t INIT_CAP = 4096;
+            uint8_t * buf = iec_alloc(INIT_CAP);
+            if (!buf) {
+                iec_set_error("70,NO CHANNEL,00,00\r");
+                return;
+            }
+            s_iecCh[sa].data         = buf;
+            s_iecCh[sa].len          = 0;
+            s_iecCh[sa].cap          = INIT_CAP;
+            s_iecCh[sa].pos          = 0;
+            s_iecCh[sa].isDirectBuf  = false;
+            s_iecCh[sa].writeMode    = true;
+            s_iecCh[sa].writeType    = spec.fileType;
+            s_iecCh[sa].writeReplace = spec.replace;
+            s_iecCh[sa].writeNameLen = spec.nameLen;
+            memcpy(s_iecCh[sa].writeName, spec.petsciiName, sizeof(spec.petsciiName));
+            s_iecCh[sa].open         = true;
+            iec_set_error("00, OK,00,00\r");
+            ESP_LOGI(TAG, "IEC OPEN sa=%u name=\"%s\" -> WRITE channel (type=%u)",
+                     (unsigned)sa, logName, (unsigned)spec.fileType);
+            return;
+        }
+    }
+
     if (s_mountedD64[0] == '\0') {
+        if (s_sdMounted && s_iecNameBuf[0] != '$') {
+            C64SaveSpec spec = {};
+            if (c64_parse_cbm_save_spec(s_iecNameBuf, s_iecNameLen, 1, &spec)) {
+                char baseName[64];
+                if (c64_sanitize_sd_filename(spec.petsciiName, spec.nameLen, nullptr, baseName, sizeof(baseName))) {
+                    const char * exts[4] = {"", ".seq", ".prg", ".usr"};
+                    FILE * f = nullptr;
+                    char tryPath[384];
+                    for (int e = 0; e < 4 && !f; ++e) {
+                        snprintf(tryPath, sizeof(tryPath), "%.250s/%.48s%s", s_curDir, baseName, exts[e]);
+                        f = fopen(tryPath, "rb");
+                    }
+                    if (f) {
+                        if (fseek(f, 0, SEEK_END) == 0) {
+                            const long fsz = ftell(f);
+                            if (fsz >= 0 && fsz <= 262144L && fseek(f, 0, SEEK_SET) == 0) {
+                                const uint32_t allocSz = (fsz > 0) ? (uint32_t)fsz : 1u;
+                                uint8_t * buf = iec_alloc(allocSz);
+                                if (buf && (fsz == 0 || fread(buf, 1, (size_t)fsz, f) == (size_t)fsz)) {
+                                    fclose(f);
+                                    s_iecCh[sa].data        = buf;
+                                    s_iecCh[sa].len         = (uint32_t)fsz;
+                                    s_iecCh[sa].cap         = allocSz;
+                                    s_iecCh[sa].pos         = 0;
+                                    s_iecCh[sa].isDirectBuf = false;
+                                    s_iecCh[sa].writeMode   = false;
+                                    s_iecCh[sa].open        = true;
+                                    iec_set_error("00, OK,00,00\r");
+                                    ESP_LOGI(TAG, "IEC OPEN sa=%u name=\"%s\" -> SD read (%ld bytes)",
+                                             (unsigned)sa, logName, fsz);
+                                    return;
+                                }
+                                free(buf);
+                            }
+                        }
+                        fclose(f);
+                    }
+                    iec_set_error("62, FILE NOT FOUND,00,00\r");
+                    return;
+                }
+            }
+        }
         iec_set_error("74,DRIVE NOT READY,00,00\r");
         ESP_LOGI(TAG, "IEC OPEN sa=%u name=\"%s\" -> no disk image mounted", (unsigned)sa, logName);
         return;
@@ -2994,10 +3337,89 @@ static void iec_exec_dos_cmd(void)
         }
         s_iecCh[chIdx].open        = true;
         s_iecCh[chIdx].isDirectBuf = true;
+        s_iecCh[chIdx].writeMode   = false;
         s_iecCh[chIdx].len         = 256;
+        s_iecCh[chIdx].cap         = 256;
         s_iecCh[chIdx].pos         = 0;
         iec_set_error("00, OK,00,00\r");
         ESP_LOGI(TAG, "IEC1541 U1/B-R: T%u/S%u -> ch=%u", vals[2], vals[3], (unsigned)chIdx);
+        return;
+    }
+
+    if (strncasecmp(cmdBuf, "U2", 2) == 0 || strncasecmp(cmdBuf, "UB", 2) == 0 ||
+        strncasecmp(cmdBuf, "B-W", 3) == 0) {
+        const char * args = (cmdBuf[1] == '-') ? &cmdBuf[3] : &cmdBuf[2];
+        unsigned vals[4] = {};
+        if (iec_parse_uints(args, vals, 4) != 4 || s_mountedD64[0] == '\0') {
+            iec_set_error("30,SYNTAX ERROR,00,00\r");
+            return;
+        }
+        const uint8_t chIdx = (uint8_t)(vals[0] & 0x0Fu);
+        const bool isD81    = disk_is_d81(s_mountedD64);
+        if (disk_track_sector_offset(isD81, (uint8_t)vals[2], (uint8_t)vals[3]) < 0) {
+            iec_set_error("66,ILLEGAL TRACK OR SECTOR,00,00\r");
+            return;
+        }
+        if (!s_iecCh[chIdx].open || !s_iecCh[chIdx].data || s_iecCh[chIdx].len < 256) {
+            iec_set_error("70,NO CHANNEL,00,00\r");
+            return;
+        }
+        if (!disk_write_sector(s_mountedD64, isD81, (uint8_t)vals[2], (uint8_t)vals[3], s_iecCh[chIdx].data)) {
+            iec_set_error("25,WRITE ERROR,00,00\r");
+            return;
+        }
+        iec_set_error("00, OK,00,00\r");
+        ESP_LOGI(TAG, "IEC1541 U2/B-W: ch=%u -> T%u/S%u", (unsigned)chIdx, vals[2], vals[3]);
+        return;
+    }
+
+    if (cmdBuf[0] == 'S' || cmdBuf[0] == 's') {
+        const char * pat = &cmdBuf[1];
+        if (s_mountedD64[0] != '\0') {
+            disk_cache_ensure(s_mountedD64);
+            FILE * fp = fopen(s_mountedD64, "r+b");
+            if (!fp) {
+                iec_set_error("74,DRIVE NOT READY,00,00\r");
+                return;
+            }
+            BridgeDiskIoCtx ctx = { s_mountedD64, disk_is_d81(s_mountedD64), fp };
+            uint8_t scratched = 0;
+            const C64DiskErr err = c64_disk_scratch_file(
+                ctx.isD81, rw_disk_read_cb, rw_disk_write_cb, &ctx, pat, &scratched
+            );
+            fclose(fp);
+            if (err == C64_DISK_OK || err == C64_DISK_ERR_NOT_FOUND) {
+                char okMsg[40];
+                snprintf(okMsg, sizeof(okMsg), "01,FILES SCRATCHED,%02u,00\r", (unsigned)scratched);
+                iec_set_error(okMsg);
+            } else {
+                iec_set_error(disk_err_to_iec_msg(err));
+            }
+            ESP_LOGI(TAG, "IEC1541 SCRATCH \"%s\" -> %u file(s)", logCmd, (unsigned)scratched);
+            return;
+        }
+        if (s_sdMounted) {
+            C64SaveSpec spec = {};
+            uint8_t scratched = 0;
+            if (c64_parse_cbm_save_spec(pat, strlen(pat), 2, &spec)) {
+                char baseName[64];
+                if (c64_sanitize_sd_filename(spec.petsciiName, spec.nameLen, nullptr, baseName, sizeof(baseName))) {
+                    const char * exts[4] = {"", ".prg", ".seq", ".usr"};
+                    char tryPath[384];
+                    for (int e = 0; e < 4; ++e) {
+                        snprintf(tryPath, sizeof(tryPath), "%.250s/%.48s%s", s_curDir, baseName, exts[e]);
+                        if (unlink(tryPath) == 0) {
+                            ++scratched;
+                        }
+                    }
+                }
+            }
+            char okMsg[40];
+            snprintf(okMsg, sizeof(okMsg), "01,FILES SCRATCHED,%02u,00\r", (unsigned)scratched);
+            iec_set_error(okMsg);
+            return;
+        }
+        iec_set_error("74,DRIVE NOT READY,00,00\r");
         return;
     }
 
@@ -3109,9 +3531,47 @@ void c64_bridge_iec_ciout(uint8_t byte, uint8_t * io_status)
         }
         return;
     }
-    if (s_iecOpening && s_iecNameLen < sizeof(s_iecNameBuf) - 1) {
-        s_iecNameBuf[s_iecNameLen++] = (char)byte;
-        s_iecNameBuf[s_iecNameLen]   = '\0';
+    if (s_iecOpening) {
+        if (s_iecNameLen < sizeof(s_iecNameBuf) - 1) {
+            s_iecNameBuf[s_iecNameLen++] = (char)byte;
+            s_iecNameBuf[s_iecNameLen]   = '\0';
+        }
+        return;
+    }
+    if (!s_iecListening) {
+        return;
+    }
+    IecChannel & ch = s_iecCh[s_iecSa & 0x0F];
+    if (!ch.open) {
+        return;
+    }
+    if (ch.writeMode) {
+        constexpr uint32_t MAX_WRITE_BYTES = 262144u;
+        if (ch.len >= ch.cap) {
+            if (ch.cap >= MAX_WRITE_BYTES) {
+                if (io_status) {
+                    *io_status |= 0x01; // Write error
+                }
+                return;
+            }
+            const uint32_t newCap = (ch.cap * 2u <= MAX_WRITE_BYTES) ? (ch.cap * 2u) : MAX_WRITE_BYTES;
+            uint8_t * nb = iec_alloc(newCap);
+            if (!nb) {
+                if (io_status) {
+                    *io_status |= 0x01;
+                }
+                return;
+            }
+            if (ch.len > 0 && ch.data) {
+                memcpy(nb, ch.data, ch.len);
+            }
+            free(ch.data);
+            ch.data = nb;
+            ch.cap  = newCap;
+        }
+        ch.data[ch.len++] = byte;
+    } else if (ch.isDirectBuf && ch.data && ch.pos < ch.len) {
+        ch.data[ch.pos++] = byte;
     }
 }
 

@@ -17,6 +17,7 @@
 #include "reSID.h"
 #include "wifi_fileman_utils.h"
 #include "c64_media_utils.h"
+#include "disk_writer.h"
 #include "savestate.h"
 
 void SND_Process(void * stream, int len);
@@ -1018,6 +1019,302 @@ static bool test_savestate_roundtrip_and_crc(void)
     return true;
 }
 
+static bool host_disk_write_cb(void * ctx, uint8_t track, uint8_t sector, const uint8_t in256[256])
+{
+    const HostDiskReadCtx * c = static_cast<const HostDiskReadCtx *>(ctx);
+    const long ofs = c64_disk_track_sector_offset(c->isD81, track, sector);
+    if (ofs < 0) {
+        return false;
+    }
+    FILE * f = fopen(c->path, "r+b");
+    if (!f) {
+        return false;
+    }
+    const bool ok = (fseek(f, ofs, SEEK_SET) == 0 && fwrite(in256, 1, 256, f) == 256 && fflush(f) == 0);
+    fclose(f);
+    return ok;
+}
+
+static uint32_t host_count_free_blocks(const char * diskPath, bool isD81)
+{
+    if (!isD81) {
+        uint8_t bam[256] = {};
+        if (!c64_disk_read_sector_file(diskPath, false, 18, 0, bam)) {
+            return 0;
+        }
+        uint32_t total = 0;
+        for (int t = 1; t <= 35; ++t) {
+            if (t != 18) {
+                total += bam[4 * t];
+            }
+        }
+        return total;
+    }
+    uint8_t bam1[256] = {}, bam2[256] = {};
+    if (!c64_disk_read_sector_file(diskPath, true, 40, 1, bam1) ||
+        !c64_disk_read_sector_file(diskPath, true, 40, 2, bam2)) {
+        return 0;
+    }
+    uint32_t total = 0;
+    for (int i = 0; i < 39; ++i) {
+        total += bam1[0x10 + i * 6];
+    }
+    for (int i = 0; i < 40; ++i) {
+        total += bam2[0x10 + i * 6];
+    }
+    return total;
+}
+
+static bool host_find_dir_entry(const char * diskPath, bool isD81, const char * name,
+                                uint8_t * outT, uint8_t * outS, uint8_t * outType, uint16_t * outBlocks)
+{
+    uint8_t dirT = isD81 ? 40 : 18;
+    uint8_t dirS = isD81 ? 3 : 1;
+    uint8_t secBuf[256];
+    const size_t nameLen = strlen(name);
+    for (int guard = 0; dirT != 0 && guard < 64; ++guard) {
+        if (!c64_disk_read_sector_file(diskPath, isD81, dirT, dirS, secBuf)) {
+            return false;
+        }
+        for (int slot = 0; slot < 8; ++slot) {
+            const uint8_t * ent = &secBuf[slot * 32];
+            const uint8_t ftype = ent[2] & 0x07;
+            if (ftype == 0 || ent[3] == 0) {
+                continue;
+            }
+            int dLen = 16;
+            while (dLen > 0 && (ent[5 + dLen - 1] == 0xA0 || ent[5 + dLen - 1] == 0x00)) {
+                --dLen;
+            }
+            if ((size_t)dLen == nameLen && memcmp(&ent[5], name, nameLen) == 0) {
+                if (outT) *outT = ent[3];
+                if (outS) *outS = ent[4];
+                if (outType) *outType = ftype;
+                if (outBlocks) *outBlocks = (uint16_t)(ent[30] | (ent[31] << 8));
+                return true;
+            }
+        }
+        dirT = secBuf[0];
+        dirS = secBuf[1];
+    }
+    return false;
+}
+
+static int host_kernal_save_to_tmp(const char *    req_name,
+                                   uint8_t         req_len,
+                                   uint8_t         secondary_addr,
+                                   uint16_t        start_addr,
+                                   uint32_t        data_len,
+                                   const uint8_t * ram64k)
+{
+    (void)secondary_addr;
+    C64SaveSpec spec = {};
+    if (!c64_parse_cbm_save_spec(req_name, req_len, 2, &spec)) {
+        return -2;
+    }
+    const uint8_t hdr[2] = { (uint8_t)(start_addr & 0xFFu), (uint8_t)(start_addr >> 8) };
+    char outPath[384] = {};
+    return c64_save_standalone_file("/tmp", spec.petsciiName, spec.nameLen, ".prg",
+                                    hdr, sizeof(hdr), &ram64k[start_addr], data_len,
+                                    outPath, sizeof(outPath)) ? 0 : -4;
+}
+
+/* =========================================================================
+ * Test 13: D64/D81 write-back, overwrite, scratch, & Kernal SAVE ($FFD8)
+ * ========================================================================= */
+static bool test_disk_writeback_d64_d81_and_kernal_save(void)
+{
+    /* 1. CBM filename parser & MicroSD path sanitizer */
+    C64SaveSpec spec = {};
+    TEST_ASSERT(c64_parse_cbm_save_spec("@0:HISCORE,P,W", 14, 1, &spec));
+    TEST_ASSERT(spec.replace);
+    TEST_ASSERT(spec.isWrite);
+    TEST_ASSERT(spec.hasExplicitType);
+    TEST_ASSERT_EQ(spec.fileType, 2);
+    TEST_ASSERT_EQ(spec.nameLen, 7);
+    TEST_ASSERT(memcmp(spec.petsciiName, "HISCORE", 7) == 0);
+
+    TEST_ASSERT(c64_parse_cbm_save_spec("DATA,S,R", 8, 2, &spec));
+    TEST_ASSERT(!spec.replace);
+    TEST_ASSERT(!spec.isWrite);
+    TEST_ASSERT_EQ(spec.fileType, 1);
+    TEST_ASSERT(memcmp(spec.petsciiName, "DATA", 4) == 0);
+
+    TEST_ASSERT(!c64_parse_cbm_save_spec("@0:", 3, 2, &spec));
+
+    char safeName[64] = {};
+    TEST_ASSERT(c64_sanitize_sd_filename((const uint8_t *)"../EVIL/GAME?", 13, ".prg", safeName, sizeof(safeName)));
+    TEST_ASSERT(strchr(safeName, '/') == nullptr);
+    TEST_ASSERT(c64_has_ext_ci(safeName, ".prg"));
+
+    /* 2. .D64 write-back, exists guard, @ overwrite, & scratch */
+    const char * tmpD64 = "/tmp/c64_host_rw.d64";
+    uint8_t * d64Buf = static_cast<uint8_t *>(malloc(174848u));
+    TEST_ASSERT(d64Buf != nullptr);
+    TEST_ASSERT(c64_disk_format_empty(d64Buf, 174848u, false, "TEST64", "64"));
+    FILE * f = fopen(tmpD64, "wb");
+    TEST_ASSERT(f != nullptr);
+    TEST_ASSERT_EQ(fwrite(d64Buf, 1, 174848u, f), 174848u);
+    fclose(f);
+    free(d64Buf);
+
+    const uint32_t d64OrigFree = host_count_free_blocks(tmpD64, false);
+    TEST_ASSERT_EQ(d64OrigFree, 664u);
+
+    uint8_t payload600[600];
+    for (int i = 0; i < 600; ++i) {
+        payload600[i] = (uint8_t)((i * 7 + 3) & 0xFF);
+    }
+    const uint8_t hdr0801[2] = {0x01, 0x08};
+    HostDiskReadCtx d64Ctx = { tmpD64, false };
+    uint16_t blocks = 0;
+    TEST_ASSERT_EQ(c64_disk_write_file(false, host_disk_read_cb, host_disk_write_cb, &d64Ctx,
+                                       (const uint8_t *)"SAVE1", 5, 2, false,
+                                       hdr0801, 2, payload600, sizeof(payload600), &blocks),
+                   C64_DISK_OK);
+    TEST_ASSERT_EQ(blocks, 3u); // 602 bytes -> ceil(602/254) = 3 sectors
+    TEST_ASSERT_EQ(host_count_free_blocks(tmpD64, false), d64OrigFree - 3u);
+
+    uint8_t fT = 0, fS = 0, fType = 0;
+    uint16_t fBlocks = 0;
+    TEST_ASSERT(host_find_dir_entry(tmpD64, false, "SAVE1", &fT, &fS, &fType, &fBlocks));
+    TEST_ASSERT_EQ(fType, 2u);
+    TEST_ASSERT_EQ(fBlocks, 3u);
+
+    uint8_t readBack[1024];
+    uint16_t readAddr = 0;
+    uint32_t readLen  = 0;
+    TEST_ASSERT(c64_disk_extract_chain_cb(host_disk_read_cb, &d64Ctx, fT, fS, &readAddr, readBack, sizeof(readBack), &readLen));
+    TEST_ASSERT_EQ(readAddr, 0x0801);
+    TEST_ASSERT_EQ(readLen, 600u);
+    TEST_ASSERT(memcmp(readBack, payload600, 600) == 0);
+
+    /* Without '@' overwrite must return C64_DISK_ERR_EXISTS */
+    TEST_ASSERT_EQ(c64_disk_write_file(false, host_disk_read_cb, host_disk_write_cb, &d64Ctx,
+                                       (const uint8_t *)"SAVE1", 5, 2, false,
+                                       hdr0801, 2, payload600, 120, &blocks),
+                   C64_DISK_ERR_EXISTS);
+
+    /* With '@' overwrite must free old 3 blocks and allocate new 1 block */
+    uint8_t payload120[120];
+    for (int i = 0; i < 120; ++i) {
+        payload120[i] = (uint8_t)(0xE0 ^ i);
+    }
+    const uint8_t hdrC000[2] = {0x00, 0xC0};
+    TEST_ASSERT_EQ(c64_disk_write_file(false, host_disk_read_cb, host_disk_write_cb, &d64Ctx,
+                                       (const uint8_t *)"SAVE1", 5, 2, true,
+                                       hdrC000, 2, payload120, sizeof(payload120), &blocks),
+                   C64_DISK_OK);
+    TEST_ASSERT_EQ(blocks, 1u);
+    TEST_ASSERT_EQ(host_count_free_blocks(tmpD64, false), d64OrigFree - 1u);
+    TEST_ASSERT(host_find_dir_entry(tmpD64, false, "SAVE1", &fT, &fS, &fType, &fBlocks));
+    TEST_ASSERT(c64_disk_extract_chain_cb(host_disk_read_cb, &d64Ctx, fT, fS, &readAddr, readBack, sizeof(readBack), &readLen));
+    TEST_ASSERT_EQ(readAddr, 0xC000);
+    TEST_ASSERT_EQ(readLen, 120u);
+    TEST_ASSERT(memcmp(readBack, payload120, 120) == 0);
+
+    uint8_t scratched = 0;
+    TEST_ASSERT_EQ(c64_disk_scratch_file(false, host_disk_read_cb, host_disk_write_cb, &d64Ctx, "0:SAVE*", &scratched),
+                   C64_DISK_OK);
+    TEST_ASSERT_EQ(scratched, 1u);
+    TEST_ASSERT_EQ(host_count_free_blocks(tmpD64, false), d64OrigFree);
+    unlink(tmpD64);
+
+    /* 3. .D81 write-back, overwrite, & scratch */
+    const char * tmpD81 = "/tmp/c64_host_rw.d81";
+    uint8_t * d81Buf = static_cast<uint8_t *>(malloc(819200u));
+    TEST_ASSERT(d81Buf != nullptr);
+    TEST_ASSERT(c64_disk_format_empty(d81Buf, 819200u, true, "TEST81", "81"));
+    f = fopen(tmpD81, "wb");
+    TEST_ASSERT(f != nullptr);
+    TEST_ASSERT_EQ(fwrite(d81Buf, 1, 819200u, f), 819200u);
+    fclose(f);
+    free(d81Buf);
+
+    const uint32_t d81OrigFree = host_count_free_blocks(tmpD81, true);
+    TEST_ASSERT_EQ(d81OrigFree, 79u * 40u); // 3160 free data blocks
+
+    uint8_t payload800[800];
+    for (int i = 0; i < 800; ++i) {
+        payload800[i] = (uint8_t)((i * 11) & 0xFF);
+    }
+    HostDiskReadCtx d81Ctx = { tmpD81, true };
+    TEST_ASSERT_EQ(c64_disk_write_file(true, host_disk_read_cb, host_disk_write_cb, &d81Ctx,
+                                       (const uint8_t *)"BIG81", 5, 2, false,
+                                       hdr0801, 2, payload800, sizeof(payload800), &blocks),
+                   C64_DISK_OK);
+    TEST_ASSERT_EQ(blocks, 4u); // 802 bytes -> ceil(802/254) = 4 sectors
+    TEST_ASSERT_EQ(host_count_free_blocks(tmpD81, true), d81OrigFree - 4u);
+    TEST_ASSERT(host_find_dir_entry(tmpD81, true, "BIG81", &fT, &fS, &fType, &fBlocks));
+    TEST_ASSERT(c64_disk_extract_chain_cb(host_disk_read_cb, &d81Ctx, fT, fS, &readAddr, readBack, sizeof(readBack), &readLen));
+    TEST_ASSERT_EQ(readAddr, 0x0801);
+    TEST_ASSERT_EQ(readLen, 800u);
+    TEST_ASSERT(memcmp(readBack, payload800, 800) == 0);
+
+    TEST_ASSERT_EQ(c64_disk_scratch_file(true, host_disk_read_cb, host_disk_write_cb, &d81Ctx, "BIG81", &scratched),
+                   C64_DISK_OK);
+    TEST_ASSERT_EQ(scratched, 1u);
+    TEST_ASSERT_EQ(host_count_free_blocks(tmpD81, true), d81OrigFree);
+    unlink(tmpD81);
+
+    /* 4. Real 6502 Kernal SAVE ($FFD8 -> patchSAVE) + standalone .prg verify */
+    host_stubs_reset();
+    cart_unload();
+    c64_Init();
+    g_hostKernalSaveFn = host_kernal_save_to_tmp;
+
+    const char * progName = "MYPROG";
+    memcpy(&cpu.RAM[0x0350], progName, 6);
+    cpu.RAM[0xB7] = 6;
+    cpu.RAM[0xBB] = 0x50;
+    cpu.RAM[0xBC] = 0x03;
+    cpu.RAM[0xBA] = 8;
+    cpu.RAM[0xB9] = 1;
+    cpu.RAM[0xFB] = 0x00;
+    cpu.RAM[0xFC] = 0xC0;
+    for (int i = 0; i < 32; ++i) {
+        cpu.RAM[0xC000 + i] = (uint8_t)(0xA0 + i);
+    }
+
+    /* $0360: LDA #$FB; LDX #$20; LDY #$C0; JSR $FFD8; NOP; $0369: JMP $0369 */
+    const uint8_t routine[] = {
+        0xA9, 0xFB,       // LDA #$FB
+        0xA2, 0x20,       // LDX #$20
+        0xA0, 0xC0,       // LDY #$C0
+        0x20, 0xD8, 0xFF, // JSR $FFD8
+        0xEA,             // NOP
+        0x4C, 0x6A, 0x03  // JMP $036A
+    };
+    memcpy(&cpu.RAM[0x0360], routine, sizeof(routine));
+    cpu.sp = 0xFF;
+    cpu.cpustatus = 0x25; // Carry intentionally set prior to JSR $FFD8
+    cpu.pc = 0x0360;
+    cpu.cyclesPending = 0;
+    cpu_clock(40);
+
+    TEST_ASSERT_EQ(cpu.cpustatus & 0x01, 0); // Carry cleared = OK
+    TEST_ASSERT_EQ(cpu.RAM[0x90], 0x00);
+    TEST_ASSERT_EQ(cpu.RAM[0xC1], 0x00);
+    TEST_ASSERT_EQ(cpu.RAM[0xC2], 0xC0);
+    TEST_ASSERT_EQ(cpu.RAM[0xAE], 0x20);
+    TEST_ASSERT_EQ(cpu.RAM[0xAF], 0xC0);
+
+    const char * tmpPrg = "/tmp/MYPROG.prg";
+    FILE * pf = fopen(tmpPrg, "rb");
+    TEST_ASSERT(pf != nullptr);
+    uint8_t prgDisk[64] = {};
+    TEST_ASSERT_EQ(fread(prgDisk, 1, sizeof(prgDisk), pf), 34u);
+    fclose(pf);
+    unlink(tmpPrg);
+
+    TEST_ASSERT_EQ(prgDisk[0], 0x00);
+    TEST_ASSERT_EQ(prgDisk[1], 0xC0);
+    TEST_ASSERT_EQ(prgDisk[2], 0xA0);
+    TEST_ASSERT_EQ(prgDisk[33], 0xBF);
+
+    return true;
+}
+
 struct TestCase {
     const char * name;
     bool (*fn)(void);
@@ -1038,6 +1335,7 @@ int main(void)
         { "d81_disk_geometry_and_chain",        test_d81_disk_geometry_and_chain },
         { "t64_tape_header_and_extract",        test_t64_tape_header_and_extract },
         { "savestate_roundtrip_and_crc",        test_savestate_roundtrip_and_crc },
+        { "disk_writeback_d64_d81_and_save",    test_disk_writeback_d64_d81_and_kernal_save },
     };
 
     const int total = (int)(sizeof(tests) / sizeof(tests[0]));

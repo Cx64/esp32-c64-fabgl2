@@ -12,9 +12,9 @@ Planned and candidate enhancements for **esp32-c64-fabgl2** on the **LilyGO TTGO
 - Captures and restores the full C64 machine state (~67 KB with IEEE CRC32 validation: 64 KB main RAM, 1 KB Color RAM, MOS 6510/PLA registers, VIC-II state, CIA1/CIA2 timers/TOD, `reSID` register shadow, and cartridge bank/EasyFlash RAM) under `/sdcard/saves/`.
 - Accessible via **`F3`** inside the `F12` OSD menu (4 per-game slots: Save, Load, Delete) and **`LAlt + F5`** / **`LAlt + F9`** Quick Save / Quick Load hotkeys during emulation.
 
-### 3. `SAVE` Support to MicroSD (and `.D64` / `.D81` Write-Back)
-- Extend the Virtual IEC Device 8 Kernal traps with **`SAVE`** (and write channels) to save BASIC programs or game high scores as `.prg` files on MicroSD.
-- Optionally support sector write-back and flushing to mounted `.d64` / `.d81` disk images.
+### 3. ~~`SAVE` Support to MicroSD (and `.D64` / `.D81` Write-Back)~~ *(Implemented in v0.11)*
+- Extended Virtual IEC Device 8 & Kernal traps with **`SAVE` (`$FFD8`)**, sequential/program write channels (`OPEN ...,W` / `CIOUT` / `CLOSE`), `S:` / `S0:` scratch, and `U2` / `B-W` block write commands.
+- Automatically writes `.prg` / `.seq` / `.usr` files either back into the mounted `.d64` / `.d81` disk image (with full 1541/1581 BAM allocation, `@0:` overwrite, directory expansion, and immediate PSRAM + MicroSD sync) or directly as standalone files in the active MicroSD folder.
 
 ### 4. PS/2 Mouse Support (Commodore 1351 / Paddle / Joystick)
 - Utilize the already-reserved **PS/2 Port 1 (Mouse)** on `GPIO 26/27` (kept free by routing DAC audio to `GPIO 25`) via `FabGL2` ULP support.

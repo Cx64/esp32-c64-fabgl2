@@ -45,6 +45,12 @@ int c64_bridge_kernal_load(const char * req_name,
                            uint8_t *    ram64k,
                            uint16_t *   out_load_addr,
                            uint16_t *   out_end_addr);
+int c64_bridge_kernal_save(const char *    req_name,
+                           uint8_t         req_len,
+                           uint8_t         secondary_addr,
+                           uint16_t        start_addr,
+                           uint32_t        data_len,
+                           const uint8_t * ram64k);
 void c64_bridge_check_autoload(uint8_t * ram64k);
 
 /* Virtual 1541 IEC Device 8 serial bus hooks */

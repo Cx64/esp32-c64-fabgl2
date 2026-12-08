@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and firmware versioning is tracked in [`version.txt`](version.txt).
 
+## [0.11] - 2026-12-08
+
+### Added
+- **`SAVE` Support to MicroSD & `.D64`/`.D81` Disk Write-Back** ([`main/disk_writer.h`](main/disk_writer.h) / [`main/disk_writer.cpp`](main/disk_writer.cpp)):
+  - Wired Kernal **`SAVE` (`$FFD8`)** in [`main/patches.cpp`](main/patches.cpp) and `c64_bridge_kernal_save()` in [`main/c64_fabgl_bridge.cpp`](main/c64_fabgl_bridge.cpp) to save BASIC programs and memory regions directly to MicroSD (`.prg`) when no disk is mounted, or inside mounted `.d64` (1541) / `.d81` (1581) images with full BAM allocation, `@0:` overwrite replacement, directory extension, and immediate PSRAM cache + MicroSD synchronization.
+  - Extended Virtual IEC Device 8 with **write channels** (`OPEN ...,W`, `OPEN 1,8,1,...`, `CIOUT`, `CLOSE`), standalone MicroSD `OPEN ...,R` fallback, **`S:` / `S0:`** scratch command, and **`U2` / `UB` / `B-W`** direct sector writes.
+
+### Changed
+- Updated [`ROADMAP.md`](ROADMAP.md), [`README.md`](README.md), [`main/CMakeLists.txt`](main/CMakeLists.txt), and Level 1 host tests (`13/13` passing with ASan/UBSan in [`tests/host/test_main.cpp`](tests/host/test_main.cpp)) for `v0.11`.
+
 ## [0.10] - 2026-12-08
 
 ### Added

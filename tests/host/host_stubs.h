@@ -11,4 +11,12 @@ extern bool     g_hostRestoreNmi;
 extern bool     g_hostColdReset;
 extern uint64_t g_hostAudioSamples;
 
+typedef int (*HostKernalSaveFn)(const char *    req_name,
+                                uint8_t         req_len,
+                                uint8_t         secondary_addr,
+                                uint16_t        start_addr,
+                                uint32_t        data_len,
+                                const uint8_t * ram64k);
+extern HostKernalSaveFn g_hostKernalSaveFn;
+
 void host_stubs_reset(void);

@@ -125,5 +125,56 @@ void patchKernalTrap(void)
 
 void patchSAVE(void)
 {
-    cpu.pc = 0xF707; // Device not present
+    const int device = cpu.RAM[0xBA];
+    if (device != 1 && device != 8) {
+        cpu.pc = 0xF707; // Device not present
+        return;
+    }
+
+    const uint8_t nameLen = cpu.RAM[0xB7];
+    if (nameLen == 0) {
+        cpu.pc = 0xF710; // Missing file name
+        return;
+    }
+
+    const uint16_t namePtrAbs = (uint16_t)(cpu.RAM[0xBB] | ((uint16_t)cpu.RAM[0xBC] << 8));
+    const uint8_t  sa         = cpu.RAM[0xB9];
+    const uint8_t  zpPtr      = cpu.a;
+    const uint16_t startAddr  = (uint16_t)(cpu.RAM[zpPtr] | ((uint16_t)cpu.RAM[(uint8_t)(zpPtr + 1)] << 8));
+    const uint16_t endAddr    = (uint16_t)(cpu.x | ((uint16_t)cpu.y << 8));
+
+    cpu.RAM[0xC1] = (uint8_t)(startAddr & 0xFF);
+    cpu.RAM[0xC2] = (uint8_t)((startAddr >> 8) & 0xFF);
+    cpu.RAM[0xAE] = cpu.x;
+    cpu.RAM[0xAF] = cpu.y;
+
+    const uint32_t saveLen = (endAddr >= startAddr)
+                                 ? (uint32_t)(endAddr - startAddr)
+                                 : ((endAddr == 0u) ? (65536u - (uint32_t)startAddr) : 0u);
+
+    char nameBuf[256];
+    for (uint16_t i = 0; i < nameLen; ++i) {
+        nameBuf[i] = (char)cpu.RAM[(uint16_t)(namePtrAbs + i)];
+    }
+
+    const int rc = c64_bridge_kernal_save(nameBuf, nameLen, sa, startAddr, saveLen, cpu.RAM);
+    if (rc == 0) {
+        cpu.RAM[0x90]    = 0x00;
+        cpu.cia1.R[0x0D] = 0;
+        cpu.cpustatus &= ~0x01; // Clear Carry = success
+        kernal_rts();
+        return;
+    }
+    if (rc == -2) {
+        cpu.RAM[0x90] = 0x00;
+        cpu.pc        = 0xF710; // Missing file name
+        return;
+    }
+    if (rc == -3) {
+        cpu.RAM[0x90] = 0x80;
+        cpu.pc        = 0xF707; // Device not present
+        return;
+    }
+    cpu.RAM[0x90] = 0x00;
+    cpu.pc        = 0xF701; // I/O error
 }

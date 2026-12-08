@@ -15,6 +15,7 @@ uint8_t  g_hostKbdMatrix[8] = {0};
 bool     g_hostRestoreNmi   = false;
 bool     g_hostColdReset    = false;
 uint64_t g_hostAudioSamples = 0;
+HostKernalSaveFn g_hostKernalSaveFn = nullptr;
 
 static uint8_t s_hostLineBuf[336];
 static int     s_hostFrameSkip = 0;
@@ -29,6 +30,7 @@ void host_stubs_reset(void)
     g_hostRestoreNmi   = false;
     g_hostColdReset    = false;
     g_hostAudioSamples = 0;
+    g_hostKernalSaveFn = nullptr;
     s_hostFrameSkip    = 0;
 }
 
@@ -119,6 +121,25 @@ int c64_bridge_kernal_load(const char * req_name,
     (void)out_load_addr;
     (void)out_end_addr;
     return 0;
+}
+
+int c64_bridge_kernal_save(const char *    req_name,
+                           uint8_t         req_len,
+                           uint8_t         secondary_addr,
+                           uint16_t        start_addr,
+                           uint32_t        data_len,
+                           const uint8_t * ram64k)
+{
+    if (g_hostKernalSaveFn) {
+        return g_hostKernalSaveFn(req_name, req_len, secondary_addr, start_addr, data_len, ram64k);
+    }
+    (void)req_name;
+    (void)req_len;
+    (void)secondary_addr;
+    (void)start_addr;
+    (void)data_len;
+    (void)ram64k;
+    return -3;
 }
 
 void c64_bridge_check_autoload(uint8_t * ram64k) { (void)ram64k; }
