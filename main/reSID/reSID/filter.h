@@ -127,7 +127,7 @@ public:
   Filter();
 
   void enable_filter(bool enable);
- // void set_chip_model(chip_model model);
+  void set_chip_model(chip_model model);
 
   RESID_INLINE
   void clock(sound_sample voice1, sound_sample voice2, sound_sample voice3,
@@ -157,6 +157,7 @@ protected:
 
   // Filter enabled.
   bool enabled;
+  bool is8580 = false;
 
   // Filter cutoff frequency.
   reg12 fc;

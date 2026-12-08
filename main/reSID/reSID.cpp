@@ -36,8 +36,15 @@ void AudioPlaySID::begin(void)
 	sidptr = &sid;
 	this->reset();
 	setSampleParameters(CLOCKFREQ, SAMPLERATE);
+	sid.set_chip_model(chip8580 ? MOS8580 : MOS6581);
 	sid.enable_external_filter(false);
 	playing = true;
+}
+
+void AudioPlaySID::setChipModel(bool use8580)
+{
+	chip8580 = use8580;
+	sid.set_chip_model(chip8580 ? MOS8580 : MOS6581);
 }
 
 void AudioPlaySID::setSampleParameters(float clockfreq, float samplerate) {

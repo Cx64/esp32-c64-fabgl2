@@ -68,7 +68,6 @@ void ExternalFilter::set_sampling_parameter(float pass_freq)
 // ----------------------------------------------------------------------------
 // Set chip model.
 // ----------------------------------------------------------------------------
-/*
 void ExternalFilter::set_chip_model(chip_model model)
 {
   if (model == MOS6581) {
@@ -82,7 +81,6 @@ void ExternalFilter::set_chip_model(chip_model model)
     mixer_DC = 0;
   }
 }
-*/
 
 // ----------------------------------------------------------------------------
 // SID reset.

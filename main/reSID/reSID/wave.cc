@@ -53,7 +53,6 @@ void WaveformGenerator::set_sync_source(WaveformGenerator* source)
 // ----------------------------------------------------------------------------
 // Set chip model.
 // ----------------------------------------------------------------------------
-/*
 void WaveformGenerator::set_chip_model(chip_model model)
 {
   if (model == MOS6581) {
@@ -69,7 +68,6 @@ void WaveformGenerator::set_chip_model(chip_model model)
     wave_PST = &wave8580_PST[0];
   }
 }
-*/
 
 // ----------------------------------------------------------------------------
 // Register functions.

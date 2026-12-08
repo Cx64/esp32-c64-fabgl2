@@ -45,6 +45,8 @@ public:
 	inline uint8_t getreg(int ofs) { return sid.read(ofs); }
 	inline void getRegs(uint8_t out[32]) const { memcpy(out, regs, 32); }
 	void restoreRegs(const uint8_t in[32]);
+	void setChipModel(bool use8580);
+	inline bool isChipModel8580(void) const { return chip8580; }
 	void reset(void);
 	void stop(void);
 	void update(void * stream, int len);	
@@ -52,6 +54,7 @@ public:
 private:
 	cycle_count csdelta;
 	volatile bool playing;
+	bool chip8580 = false;
 	uint8_t regs[32];
 	SID sid;
 	SID* sidptr;

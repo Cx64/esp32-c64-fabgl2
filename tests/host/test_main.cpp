@@ -19,6 +19,8 @@
 #include "c64_media_utils.h"
 #include "disk_writer.h"
 #include "mouse_emu.h"
+#include "c64_palettes.h"
+#include "c64_fabgl_bridge.h"
 #include "savestate.h"
 
 void SND_Process(void * stream, int len);
@@ -1389,6 +1391,93 @@ static bool test_mouse_1351_paddle_and_joystick_emu(void)
     return true;
 }
 
+/* =========================================================================
+ * Test 15: Video palettes, 6581/8580 SID model, volume/mute, & Warp mode
+ * ========================================================================= */
+static bool test_palettes_sid_model_volume_and_warp(void)
+{
+    /* 1. Palette table validation (RGB222 & RGB888) */
+    for (uint8_t p = 0; p < C64_PAL_COUNT; ++p) {
+        const char * pname = c64_palette_name(p);
+        TEST_ASSERT(pname != nullptr && pname[0] != '\0');
+        for (uint8_t c = 0; c < 16; ++c) {
+            uint8_t r2 = 9, g2 = 9, b2 = 9;
+            c64_palette_get_rgb222(p, c, &r2, &g2, &b2);
+            TEST_ASSERT(r2 <= 3 && g2 <= 3 && b2 <= 3);
+        }
+        uint8_t r0 = 1, g0 = 1, b0 = 1;
+        uint8_t r1 = 0, g1 = 0, b1 = 0;
+        c64_palette_get_rgb222(p, 0, &r0, &g0, &b0);
+        c64_palette_get_rgb222(p, 1, &r1, &g1, &b1);
+        TEST_ASSERT(r0 == 0 && g0 == 0 && b0 == 0);
+        TEST_ASSERT((r1 + g1 + b1) > 0);
+    }
+
+    uint8_t gr = 0, gg = 0, gb = 0;
+    c64_palette_get_rgb888(C64_PAL_GREEN, 12, &gr, &gg, &gb);
+    TEST_ASSERT(gg > gr && gg > gb);
+    uint8_t ar = 0, ag = 0, ab = 0;
+    c64_palette_get_rgb888(C64_PAL_AMBER, 12, &ar, &ag, &ab);
+    TEST_ASSERT(ar >= ag && ab == 0);
+
+    /* 2. Master volume & mute scaling */
+    TEST_ASSERT_EQ(c64_scale_audio_sample(20000, 100, false), 20000);
+    TEST_ASSERT_EQ(c64_scale_audio_sample(20000, 50, false), 10000);
+    TEST_ASSERT_EQ(c64_scale_audio_sample(-20000, 50, false), -10000);
+    TEST_ASSERT_EQ(c64_scale_audio_sample(20000, 0, false), 0);
+    TEST_ASSERT_EQ(c64_scale_audio_sample(20000, 100, true), 0);
+
+    /* 3. reSID MOS6581 vs MOS8580 switching (combined waveform + filter cutoff) */
+    host_stubs_reset();
+    c64_Init();
+
+    auto render_voice1 = [](bool use8580, int16_t * outBuf, int nSamples) {
+        playSID.setChipModel(use8580);
+        playSID.reset();
+        playSID.setreg(0x00, 0x00); // Freq lo
+        playSID.setreg(0x01, 0x20); // Freq hi
+        playSID.setreg(0x02, 0x00); // PW lo
+        playSID.setreg(0x03, 0x08); // PW hi = 50%
+        playSID.setreg(0x05, 0x00); // Attack=0, Decay=0
+        playSID.setreg(0x06, 0xF0); // Sustain=15
+        playSID.setreg(0x15, 0x00); // FC lo
+        playSID.setreg(0x16, 0x40); // FC hi
+        playSID.setreg(0x17, 0xF1); // Resonance=15, filter voice 1
+        playSID.setreg(0x18, 0x1F); // LP filter + vol=15
+        playSID.setreg(0x04, 0x61); // Gate + Pulse + Sawtooth combined waveform
+        SND_Process(outBuf, nSamples);
+    };
+
+    int16_t buf6581[443] = {};
+    int16_t buf8580[443] = {};
+    render_voice1(false, buf6581, 443);
+    TEST_ASSERT(!playSID.isChipModel8580());
+    render_voice1(true, buf8580, 443);
+    TEST_ASSERT(playSID.isChipModel8580());
+
+    int64_t energy6581 = 0, energy8580 = 0, diffSum = 0;
+    for (int i = 0; i < 443; ++i) {
+        energy6581 += (buf6581[i] >= 0) ? buf6581[i] : -buf6581[i];
+        energy8580 += (buf8580[i] >= 0) ? buf8580[i] : -buf8580[i];
+        int32_t d = (int32_t)buf6581[i] - (int32_t)buf8580[i];
+        diffSum += (d >= 0) ? d : -d;
+    }
+    TEST_ASSERT(energy6581 > 10000);
+    TEST_ASSERT(energy8580 > 10000);
+    TEST_ASSERT(diffSum > 10000); // 6581 & 8580 must synthesize distinctly different waveforms/filters
+
+    playSID.setChipModel(false);
+
+    /* 4. Warp mode toggle flag */
+    TEST_ASSERT(!c64_bridge_is_warp_mode());
+    c64_bridge_set_warp_mode(true);
+    TEST_ASSERT(c64_bridge_is_warp_mode());
+    c64_bridge_set_warp_mode(false);
+    TEST_ASSERT(!c64_bridge_is_warp_mode());
+
+    return true;
+}
+
 struct TestCase {
     const char * name;
     bool (*fn)(void);
@@ -1411,6 +1500,7 @@ int main(void)
         { "savestate_roundtrip_and_crc",        test_savestate_roundtrip_and_crc },
         { "disk_writeback_d64_d81_and_save",    test_disk_writeback_d64_d81_and_kernal_save },
         { "mouse_1351_paddle_and_joystick_emu", test_mouse_1351_paddle_and_joystick_emu },
+        { "palettes_sid_model_volume_and_warp", test_palettes_sid_model_volume_and_warp },
     };
 
     const int total = (int)(sizeof(tests) / sizeof(tests[0]));

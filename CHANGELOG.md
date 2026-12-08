@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and firmware versioning is tracked in [`version.txt`](version.txt).
 
+## [0.13] - 2026-12-08
+
+### Added
+- **OSD Video Palettes, `reSID` 6581/8580 Switch, Volume/Mute & Warp Mode** ([`main/c64_palettes.h`](main/c64_palettes.h)):
+  - Added 5 live-switchable VIC-II color palettes (**Colodore**, **Pepto**, **VICE**, **Green CRT**, **Amber CRT**) persisted in NVS (`c64cfg/palette`) and configurable inside **`F2` Settings**.
+  - Re-enabled `MOS6581` ↔ `MOS8580` chip model switching in [`main/reSID/`](main/reSID/) (combined waveform tables, DC offsets, and Flash-backed 8580 piecewise-linear filter cutoff curve without DRAM bloat), persisted in NVS (`c64cfg/sid_8580`).
+  - Added Master Volume (`0%..100%` in 10% steps) and Mute toggle (`c64cfg/aud_vol`, `c64cfg/aud_mute`) applied in [`main/c64_fabgl_bridge.cpp`](main/c64_fabgl_bridge.cpp).
+  - Added **Warp / Turbo Mode** (`c64_bridge_is_warp_mode()` / `c64_bridge_set_warp_mode()`), toggled via **`Left Alt + W`** during emulation or inside **`F2` Settings** (lifts the 50.125 Hz PAL frame cap, mutes DAC audio during warp, and yields safely to Core 0 every 8 frames).
+
+### Changed
+- Expanded `VIEW_SETTINGS` (`F2`) in [`main/c64_fabgl_bridge.cpp`](main/c64_fabgl_bridge.cpp) to 11 configurable rows covering Video, Audio, Warp, Mouse, Input Mode, Keyboard, VGA, Joystick, and Serial Telemetry.
+- Updated [`ROADMAP.md`](ROADMAP.md), [`README.md`](README.md), and Level 1 host tests (`15/15` passing with ASan/UBSan in [`tests/host/test_main.cpp`](tests/host/test_main.cpp)) for `v0.13`.
+
 ## [0.12] - 2026-12-08
 
 ### Added

@@ -71,6 +71,10 @@ void c64_bridge_audio_silence(size_t count);
 void c64_bridge_audio_stop(void);
 void c64_bridge_record_sid_us(uint32_t us);
 
+/* Warp / Turbo Mode control */
+bool c64_bridge_is_warp_mode(void);
+void c64_bridge_set_warp_mode(bool enabled);
+
 #ifdef __cplusplus
 }
 #endif

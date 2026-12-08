@@ -20,10 +20,10 @@ Planned and candidate enhancements for **esp32-c64-fabgl2** on the **LilyGO TTGO
 - Uses the reserved **PS/2 Port 1 (Mouse)** on `GPIO 26/27` (kept free by routing DAC audio strictly to `GPIO 25`) as well as **BLE Wireless Mice** via `FabGL2 v2.0.0`.
 - Emulates a proportional **Commodore 1351** mouse via SID `POTX`/`POTY` (`$D419`/`$D41A`, 7-bit modulo-128 offset-by-64) + Left/Right buttons on Control Port 1, **Analog Paddles**, and **Digital Joystick Mouse** (`JOY1`/`JOY2`), persisted in NVS (`c64cfg/mouse_mode`) and configurable via **`F2`** Settings in the `F12` OSD.
 
-### 5. OSD Video Palettes, SID Model Switch & Warp Mode
-- **VIC-II Video Palettes** (persisted in NVS): Select between multiple color palettes such as **Colodore**, **Pepto**, **VICE**, and **Monochrome Green / Amber** for a classic phosphor monitor look.
-- **`reSID` Chip Toggle & Audio Controls**: Switch between **`MOS6581`** and **`MOS8580`** SID filter/chip models, plus master volume and mute controls in the `F12` OSD.
-- **Warp / Turbo Mode**: Temporarily lift the 50.125 Hz PAL frame cap to speed up decrunching, slow disk reads, or long BASIC computations.
+### 5. ~~OSD Video Palettes, SID Model Switch & Warp Mode~~ *(Implemented in v0.13)*
+- **VIC-II Video Palettes** (persisted in NVS `c64cfg/palette`, applied live via `F2` Settings): **Colodore**, **Pepto**, **VICE**, **Green CRT**, and **Amber CRT** (quantized cleanly for RGB222 VGA).
+- **`reSID` Chip Toggle & Audio Controls** (persisted in NVS `c64cfg/sid_8580`, `aud_vol`, `aud_mute`): live switch between **`MOS6581`** and **`MOS8580`** (combined waveforms, DC offsets, and 8580 filter curve), plus **`0..100%`** master volume and mute.
+- **Warp / Turbo Mode**: lifts the 50.125 Hz PAL frame cap cleanly (pausing audio pacing and yielding safely to Core 0 watchdog), toggled via **`Left Alt + W`** during emulation or inside **`F2` Settings**.
 
 ### 6. Pixel-Perfect Screenshots to MicroSD
 - Dump the 4-bit `320×200` indexed SRAM framebuffer directly into pixel-perfect `.bmp` (or `.png`) files under `/sdcard/screenshots/` via a dedicated hotkey or `F12` OSD action, with minimal memory and CPU overhead.

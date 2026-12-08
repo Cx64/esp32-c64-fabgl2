@@ -168,39 +168,20 @@ void Filter::enable_filter(bool enable)
 // ----------------------------------------------------------------------------
 // Set chip model.
 // ----------------------------------------------------------------------------
-/*
 void Filter::set_chip_model(chip_model model)
 {
+  is8580 = (model == MOS8580);
   if (model == MOS6581) {
-    // The mixer has a small input DC offset. This is found as follows:
-    //
-    // The "zero" output level of the mixer measured on the SID audio
-    // output pin is 5.50V at zero volume, and 5.44 at full
-    // volume. This yields a DC offset of (5.44V - 5.50V) = -0.06V.
-    //
-    // The DC offset is thus -0.06V/1.05V ~ -1/18 of the dynamic range
-    // of one voice. See voice.cc for measurement of the dynamic
-    // range.
-
     mixer_DC = -0xfff*0xff/18 >> 7;
-
-    f0 = f0_6581;
-    f0_points = f0_points_6581;
-    f0_count = sizeof(f0_points_6581)/sizeof(*f0_points_6581);
   }
   else {
     // No DC offsets in the MOS8580.
     mixer_DC = 0;
-
-    f0 = f0_8580;
-    f0_points = f0_points_8580;
-    f0_count = sizeof(f0_points_8580)/sizeof(*f0_points_8580);
   }
 
   set_w0();
   set_Q();
 }
-*/
 
 
 // ----------------------------------------------------------------------------
@@ -267,10 +248,25 @@ void Filter::writeMODE_VOL(reg8 mode_vol)
 void Filter::set_w0()
 {
   const float pi = 3.1415926535897932385;
+  double freqHz;
+  if (!is8580) {
+    freqHz = (double)f0[fc];
+  } else {
+    static const uint16_t k8580FreqHz[17] = {
+      0, 800, 1600, 2500, 3300, 4100, 4800, 5600,
+      6500, 7500, 8400, 9200, 9800, 10500, 11000, 11700, 12500
+    };
+    const int idx = (fc >> 7) & 0x0F;
+    const int x0  = idx << 7;
+    const int x1  = (idx == 15) ? 2047 : ((idx + 1) << 7);
+    const int y0  = k8580FreqHz[idx];
+    const int y1  = k8580FreqHz[idx + 1];
+    freqHz = (double)y0 + ((double)(y1 - y0) * (double)((int)fc - x0)) / (double)(x1 - x0);
+  }
 
   // Multiply with 1.048576 to facilitate division by 1 000 000 by right-
   // shifting 20 times (2 ^ 20 = 1048576).
-  w0 = static_cast<sound_sample>(2.0*pi*f0[fc]*1.048576);
+  w0 = static_cast<sound_sample>(2.0*pi*freqHz*1.048576);
 
   // Limit f0 to 16kHz to keep 1 cycle filter stable.
   const sound_sample w0_max_1 = static_cast<sound_sample>(2.0*pi*16000.0*1.048576);

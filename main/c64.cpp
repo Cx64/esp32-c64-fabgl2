@@ -176,6 +176,15 @@ void c64_GetVicPerfState(uint8_t * out_mode, uint8_t * out_sprites)
     }
 }
 
+void c64_set_sid_model(bool use8580)
+{
+#ifdef HAS_SND
+    playSID.setChipModel(use8580);
+#else
+    (void)use8580;
+#endif
+}
+
 #ifdef HAS_SND
 void SND_Process(void * stream, int len)
 {

@@ -47,6 +47,7 @@ extern "C" {
 #include "wifi_fileman.h"
 #include "c64_media_utils.h"
 #include "disk_writer.h"
+#include "c64_palettes.h"
 
 static const char * TAG = "c64_bridge";
 
@@ -88,26 +89,11 @@ static bool s_use60HzVga       = true;  // Default: QVGA_320x240_60Hz (320x200 v
 static bool s_perfLogEnabled   = false; // Default: OFF (toggle via F8 in OSD, persisted in NVS)
 static bool s_useBleInput      = false; // Default: PS/2 (toggle via F4 in OSD, persisted in NVS)
 static int  s_lastBleConnCount = -1;    // Track connected BLE HID devices for live OSD refresh
-
-/* Default 16-color C64 palette quantized to 2 bits per channel (RGB222) */
-static const uint8_t s_defaultC64RGB222[16][3] = {
-    {0, 0, 0}, //  0: Black
-    {3, 3, 3}, //  1: White
-    {2, 0, 0}, //  2: Red
-    {2, 3, 3}, //  3: Cyan
-    {2, 1, 2}, //  4: Purple
-    {0, 2, 1}, //  5: Green
-    {0, 0, 2}, //  6: Blue
-    {3, 3, 1}, //  7: Yellow
-    {3, 2, 0}, //  8: Orange
-    {1, 1, 0}, //  9: Brown
-    {3, 1, 1}, // 10: Light Red
-    {1, 1, 1}, // 11: Dark Grey
-    {2, 2, 2}, // 12: Medium Grey
-    {2, 3, 1}, // 13: Light Green
-    {1, 2, 3}, // 14: Light Blue
-    {3, 3, 2}, // 15: Light Grey
-};
+static uint8_t       s_videoPalette   = C64_PAL_COLODORE;
+static bool          s_sidModel8580   = false;
+static uint8_t       s_audioVolumePct = 100;
+static bool          s_audioMuted     = false;
+static volatile bool s_warpMode       = false;
 
 static uint8_t s_paletteRGB222[16][3];
 
@@ -193,6 +179,7 @@ static bool          s_prevPgUpDown       = false;
 static bool          s_prevCtrlAltDel     = false;
 static bool          s_prevQuickSave      = false;
 static bool          s_prevQuickLoad      = false;
+static bool          s_prevWarpToggle     = false;
 
 static int           s_stateSlot          = 0;
 static volatile int  s_stateReqOp         = 0; // 0=none, 1=save, 2=load, 3=delete
@@ -222,6 +209,10 @@ static void load_preferences(void)
         uint8_t perfLog   = 0;
         uint8_t bleIn     = 0;
         uint8_t mouseMode = C64_MOUSE_OFF;
+        uint8_t palette   = C64_PAL_COLODORE;
+        uint8_t sid8580   = 0;
+        uint8_t audVol    = 100;
+        uint8_t audMute   = 0;
         if (nvs_get_u8(h, "kbd_it", &kbdIt) == ESP_OK) {
             s_useItalianLayout = (kbdIt != 0);
         }
@@ -237,9 +228,22 @@ static void load_preferences(void)
         if (nvs_get_u8(h, "mouse_mode", &mouseMode) == ESP_OK && mouseMode < C64_MOUSE_MODE_COUNT) {
             s_mouseMode = mouseMode;
         }
+        if (nvs_get_u8(h, "palette", &palette) == ESP_OK && palette < C64_PAL_COUNT) {
+            s_videoPalette = palette;
+        }
+        if (nvs_get_u8(h, "sid_8580", &sid8580) == ESP_OK) {
+            s_sidModel8580 = (sid8580 != 0);
+        }
+        if (nvs_get_u8(h, "aud_vol", &audVol) == ESP_OK && audVol <= 100) {
+            s_audioVolumePct = audVol;
+        }
+        if (nvs_get_u8(h, "aud_mute", &audMute) == ESP_OK) {
+            s_audioMuted = (audMute != 0);
+        }
         nvs_close(h);
     }
     mouse_emu_set_mode(static_cast<C64MouseMode>(s_mouseMode));
+    c64_set_sid_model(s_sidModel8580);
 }
 
 static void save_preferences(void)
@@ -251,6 +255,10 @@ static void save_preferences(void)
         nvs_set_u8(h, "perf_log", s_perfLogEnabled ? 1 : 0);
         nvs_set_u8(h, "ble_in", s_useBleInput ? 1 : 0);
         nvs_set_u8(h, "mouse_mode", s_mouseMode);
+        nvs_set_u8(h, "palette", s_videoPalette);
+        nvs_set_u8(h, "sid_8580", s_sidModel8580 ? 1 : 0);
+        nvs_set_u8(h, "aud_vol", s_audioVolumePct);
+        nvs_set_u8(h, "aud_mute", s_audioMuted ? 1 : 0);
         nvs_commit(h);
         nvs_close(h);
     }
@@ -270,6 +278,20 @@ static void rebuild_palette_luts(void)
         const uint16_t lo = s_c64RawPalette[b & 0x0F];
         const uint16_t hi = s_c64RawPalette[(b >> 4) & 0x0F];
         s_c64PairLUT[b]   = (uint16_t)(lo | (hi << 8));
+    }
+}
+
+static void apply_video_palette(uint8_t palId, bool updateHardware)
+{
+    const uint8_t p = (palId < C64_PAL_COUNT) ? palId : (uint8_t)C64_PAL_COLODORE;
+    for (int i = 0; i < 16; ++i) {
+        c64_palette_get_rgb222(p, (uint8_t)i,
+                               &s_paletteRGB222[i][0],
+                               &s_paletteRGB222[i][1],
+                               &s_paletteRGB222[i][2]);
+    }
+    if (updateHardware) {
+        rebuild_palette_luts();
     }
 }
 
@@ -1151,7 +1173,7 @@ static void render_states_osd(void)
     osd_print(1, 24, s_statusMsg, 7, 11);
 }
 
-static constexpr int SETTINGS_ITEM_COUNT = 6;
+static constexpr int SETTINGS_ITEM_COUNT = 11;
 
 static void render_settings_osd(void)
 {
@@ -1159,25 +1181,35 @@ static void render_settings_osd(void)
     osd_fill_row(0, ' ', 1, 14);
     osd_print(9, 0, "** C64 SETTINGS (NVS) **", 1, 14);
     osd_fill_row(1, ' ', 7, 6);
-    osd_print(1, 1, "Port 1 Mouse & System Configuration", 7, 6);
+    osd_print(1, 1, "Video, Audio, Warp & Input Setup", 7, 6);
     osd_fill_row(2, '-', 14, 6);
 
     char labels[SETTINGS_ITEM_COUNT][41];
-    snprintf(labels[0], sizeof(labels[0]), "Mouse Port 1  : %s",
+    snprintf(labels[0], sizeof(labels[0]), "Video Palette : %s",
+             c64_palette_name(s_videoPalette));
+    snprintf(labels[1], sizeof(labels[1]), "SID Model     : %s",
+             s_sidModel8580 ? "MOS8580" : "MOS6581");
+    snprintf(labels[2], sizeof(labels[2]), "Audio Volume  : %u%%",
+             (unsigned)s_audioVolumePct);
+    snprintf(labels[3], sizeof(labels[3]), "Audio Mute    : %s",
+             s_audioMuted ? "ON" : "OFF");
+    snprintf(labels[4], sizeof(labels[4]), "Warp Mode     : %s",
+             s_warpMode ? "ON (LAlt+W)" : "OFF");
+    snprintf(labels[5], sizeof(labels[5]), "Mouse Port 1  : %s",
              mouse_emu_mode_name(static_cast<C64MouseMode>(s_mouseMode)));
-    snprintf(labels[1], sizeof(labels[1]), "Input Mode    : %s (Reboot)",
+    snprintf(labels[6], sizeof(labels[6]), "Input Mode    : %s (Rbt)",
              s_useBleInput ? "BLE Wireless" : "PS/2");
-    snprintf(labels[2], sizeof(labels[2]), "Keyboard Map  : %s",
+    snprintf(labels[7], sizeof(labels[7]), "Keyboard Map  : %s",
              s_useItalianLayout ? "IT (Italian)" : "US (English)");
-    snprintf(labels[3], sizeof(labels[3]), "VGA Timing    : %s",
+    snprintf(labels[8], sizeof(labels[8]), "VGA Timing    : %s",
              s_use60HzVga ? "60Hz (320x240)" : "75Hz (320x200)");
-    snprintf(labels[4], sizeof(labels[4]), "Joystick Port : %s",
+    snprintf(labels[9], sizeof(labels[9]), "Joystick Port : %s",
              (emu_SwapJoysticks(1) == 1) ? "Port 1 (Swapped)" : "Port 2 (Std)");
-    snprintf(labels[5], sizeof(labels[5]), "Serial Perf   : %s",
+    snprintf(labels[10], sizeof(labels[10]), "Serial Perf   : %s",
              s_perfLogEnabled ? "ON" : "OFF");
 
     for (int i = 0; i < SETTINGS_ITEM_COUNT; ++i) {
-        const int row      = 4 + i * 2;
+        const int row      = 4 + i;
         const bool sel     = (i == s_settingsIdx);
         const uint8_t fg   = sel ? 0 : 1;
         const uint8_t bg   = sel ? 13 : 6;
@@ -1187,6 +1219,8 @@ static void render_settings_osd(void)
         }
         osd_print(3, row, labels[i], fg, bg);
     }
+
+    osd_print(1, 16, "Hotkeys: LAlt+W:Warp LAlt+F5/F9:Sav", 3, 6);
 
     fabgl::Mouse * mouse = fabgl::PS2Controller::mouse();
     const bool mouseAvail = (mouse != nullptr && mouse->isMouseAvailable());
@@ -1699,14 +1733,49 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                 if (goLeft || goRight) {
                     const int step = goLeft ? -1 : 1;
                     switch (s_settingsIdx) {
-                    case 0: // Mouse Port 1 mode
+                    case 0: // Video Palette
+                        s_videoPalette = (uint8_t)(((int)s_videoPalette + step + C64_PAL_COUNT) % C64_PAL_COUNT);
+                        apply_video_palette(s_videoPalette, true);
+                        save_preferences();
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Palette -> %s",
+                                 c64_palette_name(s_videoPalette));
+                        break;
+                    case 1: // SID Model (6581 / 8580)
+                        s_sidModel8580 = !s_sidModel8580;
+                        c64_set_sid_model(s_sidModel8580);
+                        save_preferences();
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "SID Model -> %s",
+                                 s_sidModel8580 ? "MOS8580" : "MOS6581");
+                        break;
+                    case 2: { // Audio Volume (0..100%, step 10)
+                        int v = (int)s_audioVolumePct + (step * 10);
+                        if (v < 0) v = 100;
+                        if (v > 100) v = 0;
+                        s_audioVolumePct = (uint8_t)v;
+                        save_preferences();
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Audio Volume -> %u%%",
+                                 (unsigned)s_audioVolumePct);
+                        break;
+                    }
+                    case 3: // Audio Mute
+                        s_audioMuted = !s_audioMuted;
+                        save_preferences();
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Audio Mute -> %s",
+                                 s_audioMuted ? "ON" : "OFF");
+                        break;
+                    case 4: // Warp Mode (non-persistent)
+                        s_warpMode = !s_warpMode;
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Warp Mode -> %s",
+                                 s_warpMode ? "ON" : "OFF");
+                        break;
+                    case 5: // Mouse Port 1 mode
                         s_mouseMode = (uint8_t)(((int)s_mouseMode + step + C64_MOUSE_MODE_COUNT) % C64_MOUSE_MODE_COUNT);
                         mouse_emu_set_mode(static_cast<C64MouseMode>(s_mouseMode));
                         save_preferences();
                         snprintf(s_statusMsg, sizeof(s_statusMsg), "Mouse Port 1 -> %s",
                                  mouse_emu_mode_name(static_cast<C64MouseMode>(s_mouseMode)));
                         break;
-                    case 1: // Input Mode (Reboot)
+                    case 6: // Input Mode (Reboot)
                         s_useBleInput = !s_useBleInput;
                         save_preferences();
                         snprintf(s_statusMsg, sizeof(s_statusMsg), "Input -> %s! Rebooting...",
@@ -1715,26 +1784,26 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                         vTaskDelay(pdMS_TO_TICKS(800));
                         esp_restart();
                         return;
-                    case 2: // Keyboard layout IT/US
+                    case 7: // Keyboard layout IT/US
                         s_useItalianLayout = !s_useItalianLayout;
                         kb->setLayout(s_useItalianLayout ? &fabgl::ItalianLayout : &fabgl::USLayout);
                         save_preferences();
                         snprintf(s_statusMsg, sizeof(s_statusMsg), "Keyboard layout -> %s",
                                  s_useItalianLayout ? "Italian (IT)" : "US");
                         break;
-                    case 3: // VGA 60Hz/75Hz
+                    case 8: // VGA 60Hz/75Hz
                         s_use60HzVga = !s_use60HzVga;
                         save_preferences();
                         apply_vga_mode_on_core1(s_use60HzVga);
                         snprintf(s_statusMsg, sizeof(s_statusMsg), "Video -> %s",
                                  s_use60HzVga ? "60Hz (320x240)" : "75Hz (320x200)");
                         break;
-                    case 4: // Swap Joysticks
+                    case 9: // Swap Joysticks
                         emu_SwapJoysticks(0);
                         snprintf(s_statusMsg, sizeof(s_statusMsg), "Joystick -> Port %d",
                                  emu_SwapJoysticks(1));
                         break;
-                    case 5: // Serial Perf log
+                    case 10: // Serial Perf log
                         s_perfLogEnabled = !s_perfLogEnabled;
                         save_preferences();
                         snprintf(s_statusMsg, sizeof(s_statusMsg), "Serial Perf log -> %s",
@@ -2073,7 +2142,7 @@ void c64_bridge_init(void)
         s_diskCacheMutex = xSemaphoreCreateMutex();
     }
     load_preferences();
-    memcpy(s_paletteRGB222, s_defaultC64RGB222, sizeof(s_paletteRGB222));
+    apply_video_palette(s_videoPalette, false);
     memcpy(s_osdFont, fabgl::FONT_8x8.data, sizeof(s_osdFont));
 
     /* Allocate 32,000-byte 4-bit nibble scanline index buffer in internal SRAM
@@ -2217,6 +2286,16 @@ void c64_bridge_record_sid_us(uint32_t us)
     __atomic_fetch_add(&s_sidUsAccum, us, __ATOMIC_RELAXED);
 }
 
+bool c64_bridge_is_warp_mode(void)
+{
+    return s_warpMode;
+}
+
+void c64_bridge_set_warp_mode(bool enabled)
+{
+    s_warpMode = enabled;
+}
+
 void c64_bridge_pace_frame(void)
 {
     static int64_t  s_nextFrameUs     = 0;
@@ -2225,6 +2304,7 @@ void c64_bridge_pace_frame(void)
     static uint64_t s_workUsAccum     = 0;
     static uint32_t s_maxWorkUs       = 0;
     static uint32_t s_statFrames      = 0;
+    static uint32_t s_warpYieldCtr    = 0;
     constexpr int64_t PAL_FRAME_US    = 19950; // 50.125 Hz PAL C64
 
     const int64_t now = esp_timer_get_time();
@@ -2256,6 +2336,15 @@ void c64_bridge_pace_frame(void)
         }
     } else {
         s_statWindowUs = now;
+    }
+
+    if (s_warpMode) {
+        s_nextFrameUs = 0;
+        if ((++s_warpYieldCtr & 7u) == 0u) {
+            vTaskDelay(1);
+        }
+        s_lastWorkStartUs = esp_timer_get_time();
+        return;
     }
 
     if (s_nextFrameUs == 0 || (now - s_nextFrameUs) > 100000) {
@@ -2378,8 +2467,16 @@ void c64_bridge_poll_input(void)
     }
     s_prevCtrlAltDel = ctrlAltDel;
 
-    /* Left Alt + F5 -> Quick Save (Slot 1), Left Alt + F9 -> Quick Load (Slot 1) */
-    const bool lAltDown  = kb->isVKDown(fabgl::VK_LALT);
+    /* Left Alt + W -> Toggle Warp Mode, Left Alt + F5/F9 -> Quick Save/Load */
+    const bool lAltDown   = kb->isVKDown(fabgl::VK_LALT);
+    const bool warpToggle = lAltDown && kb->isVKDown(fabgl::VK_w);
+    if (warpToggle && !s_prevWarpToggle) {
+        s_prevWarpToggle = true;
+        s_warpMode       = !s_warpMode;
+        ESP_LOGI(TAG, "Warp Mode: %s", s_warpMode ? "ON" : "OFF");
+        return;
+    }
+    s_prevWarpToggle = warpToggle;
     const bool quickSave = lAltDown && kb->isVKDown(fabgl::VK_F5);
     const bool quickLoad = lAltDown && kb->isVKDown(fabgl::VK_F9);
     if (quickSave && !s_prevQuickSave && s_stateReqOp == 0) {
@@ -3862,7 +3959,7 @@ void c64_bridge_audio_submit_s16(const int16_t * samples, size_t count)
         return;
     }
 
-    if (s_osdVisible) {
+    if (s_osdVisible || s_audioMuted || s_audioVolumePct == 0 || s_warpMode) {
         c64_bridge_audio_silence(count);
         return;
     }
@@ -3874,7 +3971,7 @@ void c64_bridge_audio_submit_s16(const int16_t * samples, size_t count)
             chunk = sizeof(s_dacConvBuf);
         }
         for (size_t i = 0; i < chunk; ++i) {
-            const int32_t s = samples[offset + i];
+            const int32_t s = c64_scale_audio_sample(samples[offset + i], s_audioVolumePct, false);
             s_dacConvBuf[i] = (uint8_t)((s + 32768) >> 8);
         }
         size_t bytesLoaded = 0;

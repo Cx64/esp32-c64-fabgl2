@@ -16,6 +16,7 @@ bool     g_hostRestoreNmi   = false;
 bool     g_hostColdReset    = false;
 uint64_t g_hostAudioSamples = 0;
 HostKernalSaveFn g_hostKernalSaveFn = nullptr;
+static bool      s_hostWarpMode     = false;
 
 static uint8_t s_hostLineBuf[336];
 static int     s_hostFrameSkip = 0;
@@ -31,6 +32,7 @@ void host_stubs_reset(void)
     g_hostColdReset    = false;
     g_hostAudioSamples = 0;
     g_hostKernalSaveFn = nullptr;
+    s_hostWarpMode     = false;
     s_hostFrameSkip    = 0;
 }
 
@@ -159,6 +161,9 @@ void c64_bridge_audio_submit_s16(const int16_t * samples, size_t count) { (void)
 void c64_bridge_audio_silence(size_t count) { g_hostAudioSamples += count; }
 void c64_bridge_audio_stop(void) {}
 void c64_bridge_record_sid_us(uint32_t us) { (void)us; }
+
+bool c64_bridge_is_warp_mode(void) { return s_hostWarpMode; }
+void c64_bridge_set_warp_mode(bool enabled) { s_hostWarpMode = enabled; }
 
 /* emuapi.h stubs */
 void emu_init(void) {}

@@ -142,7 +142,7 @@ void AudioPlaySystem::buzz(int size, int val)
 
 void AudioPlaySystem::step(void)
 {
-    if (!playing || c64_bridge_menu_is_open()) {
+    if (!playing || c64_bridge_menu_is_open() || c64_bridge_is_warp_mode()) {
         c64_bridge_audio_silence(DEFAULT_SAMPLESIZE);
         return;
     }

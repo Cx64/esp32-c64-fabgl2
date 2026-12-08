@@ -4,7 +4,7 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 
 ## Features
 
-- **Full C64 Emulation Core**: MOS 6510 CPU, VIC-II scanline renderer, CIA1/CIA2, PLA memory banking, and **reSID** audio synthesis at `22050 Hz` mono.
+- **Full C64 Emulation Core**: MOS 6510 CPU, VIC-II scanline renderer (5 selectable palettes: **Colodore**, **Pepto**, **VICE**, **Green CRT**, **Amber CRT**), CIA1/CIA2, PLA memory banking, **reSID** audio synthesis (`MOS6581` ↔ `MOS8580` switchable + Volume/Mute) at `22050 Hz` mono, and **Warp Mode** (`Left Alt + W`).
 - **Flicker-Free VGA Output**: Uses `fabgl::VGADirectController` with a `320x200` active viewport on `QVGA_320x240_60Hz` (`60 Hz`) by default, switchable to `VGA_320x200_75Hz` (`75 Hz`) via `F10` in the OSD menu (saved in NVS).
 - **Isolated Dual-Core Architecture**:
   - **CPU1**: Dedicated 100% to `VGADirectController::ISRHandler` (`IRAM_ATTR`, 4 scanlines per callback). To prevent PSRAM cache stalls inside the VGA interrupt, completed scanlines are packed into a compact 31.25 KB 4-bit nibble index buffer in internal SRAM (`160 B/line`) and expanded on the fly via a precomputed RGB222 pair LUT—without allocating a full RGB222 framebuffer in internal DRAM.
@@ -40,6 +40,7 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 | **`F11`** | Swap Joystick Port 1 / Port 2 |
 | **`Left Alt + F5`** | Quick Save Snapshot (Slot 1, `/sdcard/saves/`) |
 | **`Left Alt + F9`** | Quick Load Snapshot (Slot 1, `/sdcard/saves/`) |
+| **`Left Alt + W`** | Toggle Warp / Turbo Mode (uncapped speed) |
 | **`F1` – `F8`** | C64 Function keys `F1` – `F8` |
 | **`Esc`** | `RUN/STOP` |
 | **`Tab`** | C64 `CTRL` key |
@@ -60,7 +61,7 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 | **`Left` / `Right` / `PgUp` / `PgDn`** | Jump 10 items |
 | **`Enter`** | Open folder or `.d64`/`.d81`/`.t64` image / mount `.crt` / load and run `.prg` |
 | **`Backspace`** | Go back to parent folder / exit `.d64`/`.d81`/`.t64` view |
-| **`F2`** | Open **Settings** menu (`Mouse Port 1`, `PS/2↔BLE`, `Kbd`, `VGA`, `Joy`, `Perf`) |
+| **`F2`** | Open **Settings** menu (`Palette`, `SID 6581/8580`, `Volume/Mute`, `Warp`, `Mouse Port 1`, `PS/2↔BLE`, `Kbd`, `VGA`, `Joy`, `Perf`) |
 | **`F3`** | Open **Save States** manager (4 per-game MicroSD slots: Save/Load/Delete) |
 | **`F4`** | Toggle Input Mode (**`PS/2`** ↔ **`BLE`** Wireless, persisted in NVS, reboots) |
 | **`F5`** | Forget bonded BLE devices (`Unpair`) in BLE mode / Force SoftAP inside Wi-Fi view |
@@ -72,6 +73,7 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 | **`F11`** | Swap Joystick Port 1 / Port 2 |
 | **`Left Alt + F5`** | Quick Save Snapshot (Slot 1, `/sdcard/saves/`) |
 | **`Left Alt + F9`** | Quick Load Snapshot (Slot 1, `/sdcard/saves/`) |
+| **`Left Alt + W`** | Toggle Warp / Turbo Mode (uncapped speed) |
 | **`Esc` / `F12`** | Close OSD |
 
 ## MicroSD Card Setup
@@ -121,7 +123,7 @@ idf.py -p /dev/ttyACM0 flash monitor
 
 A three-level automated test suite is included via [`scripts/test.sh`](scripts/test.sh):
 
-- **Level 1 (`--host`)**: Compiles the real C64 core (`cpu`, `vic`, `pla`, `cia1`/`2`, `cartridge`, `savestate`, `disk_writer`, `mouse_emu`, `reSID`, `c64_media_utils`, `wifi_fileman_utils`) natively on Linux with **ASan/UBSan** (`tests/host/`) and runs unit/regression tests covering cold boot to `READY.`, 6510/PLA banking, CIA1 timers & joysticks, VIC-II multi-sprite & top-border collisions, all 7 `.crt` mappers + Ultimax, `.d64` / `.d81` disk read & write-back + Kernal `SAVE`, `.t64` tape extraction, CRC32 save states, Commodore 1351/Paddle/Joystick mouse emulation, `reSID` waveform generation, and URL/path security + JSON escaping.
+- **Level 1 (`--host`)**: Compiles the real C64 core (`cpu`, `vic`, `pla`, `cia1`/`2`, `cartridge`, `savestate`, `disk_writer`, `mouse_emu`, `reSID`, `c64_palettes`, `c64_media_utils`, `wifi_fileman_utils`) natively on Linux with **ASan/UBSan** (`tests/host/`) and runs unit/regression tests covering cold boot to `READY.`, 6510/PLA banking, CIA1 timers & joysticks, VIC-II multi-sprite & top-border collisions, all 7 `.crt` mappers + Ultimax, `.d64` / `.d81` disk read & write-back + Kernal `SAVE`, `.t64` tape extraction, CRC32 save states, Commodore 1351/Paddle/Joystick mouse emulation, video palettes, `MOS6581`/`MOS8580` audio synthesis & scaling, and URL/path security + JSON escaping.
 - **Level 2 (`--firmware`)**: Runs `idf.py build` and executes [`tools/check_build.py`](tools/check_build.py) to verify version consistency (`version.txt` ↔ `esp_app_desc`), Flash/IRAM/DRAM headroom budgets, critical `sdkconfig` flags, and static TTGO VGA32 hardware constraints.
 - **Level 3 (`--hil [PORT]`)**: Resets the connected TTGO VGA32 board over USB serial via [`tests/hil/smoke_test.py`](tests/hil/smoke_test.py) and verifies boot version, PSRAM OK, MicroSD mount, Core-1 isolated `Bridge ready:` banner, single boot, and zero panics/watchdogs.
 
@@ -157,7 +159,8 @@ The firmware version is tracked in [`version.txt`](version.txt), which ESP-IDF a
 - [`sdkconfig.defaults`](sdkconfig.defaults) — Default configuration (4 MB Flash, PSRAM + rev1 cache workaround, `CPU0` main task affinity, ULP FSM, FATFS LFN, Core-0 Wi-Fi/NimBLE + SW coexistence)
 - [`partitions.csv`](partitions.csv) — Custom 4 MB partition table (`factory` 1.875 MB + `ota_0` 2 MB)
 - [`GEMINI.md`](GEMINI.md) — Hardware and architectural constraints for TTGO VGA32
-- [`main/c64_fabgl_bridge.h`](main/c64_fabgl_bridge.h) / [`main/c64_fabgl_bridge.cpp`](main/c64_fabgl_bridge.cpp) — FabGL2 VGA/PS2 bridge, OSD browser, `.prg`/`.d64`/`.d81`/`.t64` loader, MicroSD SPI mount, and `dac_continuous` audio output
+- [`main/c64_fabgl_bridge.h`](main/c64_fabgl_bridge.h) / [`main/c64_fabgl_bridge.cpp`](main/c64_fabgl_bridge.cpp) — FabGL2 VGA/PS2 bridge, OSD browser & Settings, `.prg`/`.d64`/`.d81`/`.t64` loader, MicroSD SPI mount, and `dac_continuous` audio output
+- [`main/c64_palettes.h`](main/c64_palettes.h) — VIC-II color palettes (Colodore, Pepto, VICE, Green/Amber CRT) and audio volume scaling
 - [`main/cartridge.h`](main/cartridge.h) / [`main/cartridge.cpp`](main/cartridge.cpp) — `.CRT` cartridge parser and PSRAM mapper engine (Generic, Simons' BASIC, Ocean Type 1, C64GS, Dinamic, Magic Desk, EasyFlash)
 - [`main/disk_writer.h`](main/disk_writer.h) / [`main/disk_writer.cpp`](main/disk_writer.cpp) — Portable `.D64`/`.D81` BAM/directory write-back, scratch, and MicroSD `SAVE` helper
 - [`main/mouse_emu.h`](main/mouse_emu.h) / [`main/mouse_emu.cpp`](main/mouse_emu.cpp) — Portable Commodore 1351 (`POTX`/`POTY`), Paddle, and Mouse-to-Joystick emulator
