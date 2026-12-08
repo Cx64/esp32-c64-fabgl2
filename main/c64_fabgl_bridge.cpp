@@ -42,6 +42,7 @@ extern "C" {
 #include "c64.h"
 #include "cartridge.h"
 #include "wifi_fileman.h"
+#include "c64_media_utils.h"
 
 static const char * TAG = "c64_bridge";
 
@@ -465,43 +466,17 @@ static bool mount_sdcard(void)
  * ========================================================================= */
 static bool has_ext_ci(const char * name, const char * ext)
 {
-    const char * dot = strrchr(name, '.');
-    return dot && strcasecmp(dot, ext) == 0;
+    return c64_has_ext_ci(name, ext);
 }
 
 static inline bool disk_is_d81(const char * path)
 {
-    return path && has_ext_ci(path, ".d81");
+    return c64_disk_is_d81(path);
 }
 
 static long disk_track_sector_offset(bool isD81, uint8_t track, uint8_t sector)
 {
-    if (isD81) {
-        if (track < 1 || track > 80 || sector >= 40) {
-            return -1;
-        }
-        return ((long)(track - 1) * 40L + (long)sector) * 256L;
-    }
-    if (track < 1 || track > 40) {
-        return -1;
-    }
-    static const uint8_t sectors_per_track[41] = {
-        0,
-        21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21, // 1..17
-        19,19,19,19,19,19,19,                               // 18..24
-        18,18,18,18,18,18,                                  // 25..30
-        17,17,17,17,17,                                     // 31..35
-        17,17,17,17,17                                      // 36..40
-    };
-    if (sector >= sectors_per_track[track]) {
-        return -1;
-    }
-    long total_sectors = 0;
-    for (uint8_t t = 1; t < track; ++t) {
-        total_sectors += sectors_per_track[t];
-    }
-    total_sectors += sector;
-    return total_sectors * 256L;
+    return c64_disk_track_sector_offset(isD81, track, sector);
 }
 
 static void disk_cache_clear(void)
@@ -754,59 +729,17 @@ static void scan_d64_image(const char * d64path)
  * ========================================================================= */
 static bool ci_contains_n(const char * hay, size_t hayLen, const char * needle)
 {
-    const size_t nLen = strlen(needle);
-    if (nLen == 0 || hayLen < nLen) {
-        return false;
-    }
-    for (size_t i = 0; i <= hayLen - nLen; ++i) {
-        bool match = true;
-        for (size_t j = 0; j < nLen; ++j) {
-            if (tolower((unsigned char)hay[i + j]) != tolower((unsigned char)needle[j])) {
-                match = false;
-                break;
-            }
-        }
-        if (match) {
-            return true;
-        }
-    }
-    return false;
+    return c64_ci_contains_n(hay, hayLen, needle);
 }
 
 static bool t64_validate_header(const uint8_t hdr[64], uint16_t * outScanCount)
 {
-    const char * sig = reinterpret_cast<const char *>(hdr);
-    if (!ci_contains_n(sig, 32, "c64") || !ci_contains_n(sig, 32, "tape")) {
-        return false;
-    }
-    const uint16_t maxEntries  = (uint16_t)(hdr[34] | (hdr[35] << 8));
-    const uint16_t usedEntries = (uint16_t)(hdr[36] | (hdr[37] << 8));
-    uint16_t count = (usedEntries > 0) ? usedEntries : maxEntries;
-    if (count == 0) {
-        count = 1;
-    }
-    if (count > 512) {
-        count = 512;
-    }
-    if (outScanCount) {
-        *outScanCount = count;
-    }
-    return true;
+    return c64_t64_validate_header(hdr, outScanCount);
 }
 
 static uint32_t t64_entry_len(uint16_t startAddr, uint16_t endAddr, uint32_t dataOff, uint32_t fileSize)
 {
-    if (dataOff >= fileSize) {
-        return 0;
-    }
-    const uint32_t availLen = fileSize - dataOff;
-    const uint32_t hdrLen   = (endAddr > startAddr) ? (uint32_t)(endAddr - startAddr) : 0u;
-    uint32_t len = (hdrLen > 0u && hdrLen <= availLen) ? hdrLen : availLen;
-    const uint32_t maxMem = 65536u - (uint32_t)startAddr;
-    if (len > maxMem) {
-        len = maxMem;
-    }
-    return len;
+    return c64_t64_entry_len(startAddr, endAddr, dataOff, fileSize);
 }
 
 static void scan_t64_image(const char * t64path)
@@ -1171,54 +1104,25 @@ static bool stage_prg_from_file(const char * filepath)
     return true;
 }
 
+struct BridgeDiskReadCtx {
+    const char * path;
+    bool         isD81;
+};
+
+static bool bridge_disk_read_cb(void * ctx, uint8_t track, uint8_t sector, uint8_t out256[256])
+{
+    const BridgeDiskReadCtx * c = static_cast<const BridgeDiskReadCtx *>(ctx);
+    return disk_read_sector(c->path, c->isD81, track, sector, out256);
+}
+
 static bool extract_d64_chain(const char * d64path, uint8_t track, uint8_t sector,
                               uint16_t * outLoadAddr, uint8_t * dstBuf, uint32_t maxLen, uint32_t * outLen)
 {
     if (!d64path || d64path[0] == '\0') {
         return false;
     }
-
-    const bool isD81     = disk_is_d81(d64path);
-    uint8_t  secBuf[256];
-    bool     firstSector = true;
-    uint32_t written     = 0;
-    uint16_t loadAddr    = 0x0801;
-    int      guard       = 0;
-
-    while (track != 0 && guard < 1024) {
-        ++guard;
-        if (!disk_read_sector(d64path, isD81, track, sector, secBuf)) {
-            return false;
-        }
-        const uint8_t nextT = secBuf[0];
-        const uint8_t nextS = secBuf[1];
-        const int validEnd  = (nextT == 0) ? (int)nextS : 255;
-        int dataStart       = 2;
-
-        if (firstSector) {
-            if (validEnd < 3) {
-                return false;
-            }
-            loadAddr    = (uint16_t)(secBuf[2] | (secBuf[3] << 8));
-            dataStart   = 4;
-            firstSector = false;
-        }
-
-        for (int i = dataStart; i <= validEnd && i < 256; ++i) {
-            if (written < maxLen && ((uint32_t)loadAddr + written) < 65536u) {
-                dstBuf[written++] = secBuf[i];
-            }
-        }
-        track  = nextT;
-        sector = nextS;
-    }
-
-    if (firstSector || written == 0) {
-        return false;
-    }
-    *outLoadAddr = loadAddr;
-    *outLen      = written;
-    return true;
+    BridgeDiskReadCtx ctx = { d64path, disk_is_d81(d64path) };
+    return c64_disk_extract_chain_cb(bridge_disk_read_cb, &ctx, track, sector, outLoadAddr, dstBuf, maxLen, outLen);
 }
 
 static bool stage_prg_from_d64(const char * d64path, uint8_t track, uint8_t sector)
@@ -1251,24 +1155,13 @@ static bool stage_prg_from_t64(const char * t64path, uint32_t dataOff, uint16_t 
     s_mountedD64[0] = '\0';
     disk_cache_clear();
 
-    FILE * f = fopen(t64path, "rb");
-    if (!f) {
-        return false;
-    }
-    if (fseek(f, (long)dataOff, SEEK_SET) != 0) {
-        fclose(f);
-        return false;
-    }
-    const size_t maxCopy = 65536u - (size_t)loadAddr;
-    const size_t wantLen = (dataLen <= maxCopy) ? (size_t)dataLen : maxCopy;
-    const size_t nRead   = fread(s_pendingPrgData, 1, wantLen, f);
-    fclose(f);
-    if (nRead == 0) {
+    uint32_t nRead = 0;
+    if (!c64_t64_extract_prg(t64path, dataOff, loadAddr, dataLen, s_pendingPrgData, sizeof(s_pendingPrgData), &nRead)) {
         return false;
     }
 
     s_pendingPrgLoadAddr = loadAddr;
-    s_pendingPrgLen      = (uint32_t)nRead;
+    s_pendingPrgLen      = nRead;
     s_bootWaitFrames     = 90;
     s_hasPendingPrg      = true;
     s_coldResetPending   = true;

@@ -1,4 +1,5 @@
 #include "wifi_fileman.h"
+#include "wifi_fileman_utils.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -306,32 +307,6 @@ static void status_update(WifiFilemanState st, const char * mode, const char * s
 /* =========================================================================
  * Path, URL & JSON Helpers
  * ========================================================================= */
-static int hex_val(char c)
-{
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
-static void url_decode_in_place(char * s)
-{
-    char * dst = s;
-    for (const char * src = s; *src; ++src) {
-        if (*src == '%' && src[1] && src[2]) {
-            const int hi = hex_val(src[1]);
-            const int lo = hex_val(src[2]);
-            if (hi >= 0 && lo >= 0) {
-                *dst++ = (char)((hi << 4) | lo);
-                src += 2;
-                continue;
-            }
-        }
-        *dst++ = *src;
-    }
-    *dst = '\0';
-}
-
 static bool get_query_param(httpd_req_t * req, const char * key, char * out, size_t outCap)
 {
     if (!out || outCap == 0) return false;
@@ -344,42 +319,21 @@ static bool get_query_param(httpd_req_t * req, const char * key, char * out, siz
     bool ok = false;
     if (httpd_req_get_url_query_str(req, qBuf, qLen + 1) == ESP_OK &&
         httpd_query_key_value(qBuf, key, out, outCap) == ESP_OK) {
-        url_decode_in_place(out);
+        wifi_url_decode_in_place(out);
         ok = true;
     }
     free(qBuf);
     return ok;
 }
 
-static bool is_safe_sdcard_path(const char * p)
-{
-    if (!p || strncmp(p, "/sdcard", 7) != 0) return false;
-    if (p[7] != '\0' && p[7] != '/') return false;
-    if (strstr(p, "//") != nullptr) return false;
-    const size_t len = strlen(p);
-    if (len >= 3 && strcmp(p + len - 3, "/..") == 0) return false;
-    if (strstr(p, "/../") != nullptr || strstr(p, "/./") != nullptr) return false;
-    if (len >= 2 && strcmp(p + len - 2, "/.") == 0) return false;
-    return true;
-}
-
-static bool is_safe_filename_component(const char * name)
-{
-    if (!name || name[0] == '\0' || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
-        return false;
-    }
-    for (const char * p = name; *p; ++p) {
-        if (*p == '/' || *p == '\\') return false;
-    }
-    return true;
-}
-
 static esp_err_t send_json_error(httpd_req_t * req, const char * statusCode, const char * msg)
 {
     httpd_resp_set_status(req, statusCode);
     httpd_resp_set_type(req, "application/json");
+    char escaped[128];
+    wifi_json_escape_str(msg ? msg : "Error", escaped, sizeof(escaped));
     char buf[160];
-    snprintf(buf, sizeof(buf), "{\"error\":\"%.120s\"}", msg ? msg : "Error");
+    snprintf(buf, sizeof(buf), "{\"error\":\"%.120s\"}", escaped);
     return httpd_resp_sendstr(req, buf);
 }
 
@@ -450,6 +404,12 @@ struct JsonChunkWriter {
     void writeEscaped(const char * s)
     {
         if (!s) return;
+        char escaped[256];
+        const size_t n = wifi_json_escape_str(s, escaped, sizeof(escaped));
+        if (strlen(s) * 2 < sizeof(escaped)) {
+            writeRaw(escaped, n);
+            return;
+        }
         for (const uint8_t * p = reinterpret_cast<const uint8_t *>(s); *p && err == ESP_OK; ++p) {
             const uint8_t c = *p;
             if (c == '"' || c == '\\') {
@@ -571,7 +531,7 @@ static esp_err_t handle_api_list(httpd_req_t * req)
     if (dlen > 7 && dirPath[dlen - 1] == '/') {
         dirPath[dlen - 1] = '\0';
     }
-    if (!is_safe_sdcard_path(dirPath)) {
+    if (!wifi_is_safe_sdcard_path(dirPath)) {
         return send_json_error(req, "400 Bad Request", "Invalid directory path");
     }
 
@@ -649,7 +609,7 @@ static esp_err_t handle_api_upload(httpd_req_t * req)
         !get_query_param(req, "name", fileName, sizeof(fileName))) {
         return send_json_error(req, "400 Bad Request", "Missing dir or name");
     }
-    if (!is_safe_sdcard_path(dirPath) || !is_safe_filename_component(fileName)) {
+    if (!wifi_is_safe_sdcard_path(dirPath) || !wifi_is_safe_filename_component(fileName)) {
         return send_json_error(req, "400 Bad Request", "Invalid target path");
     }
 
@@ -709,7 +669,7 @@ static esp_err_t handle_api_upload(httpd_req_t * req)
 static esp_err_t handle_api_download(httpd_req_t * req)
 {
     char path[384];
-    if (!get_query_param(req, "path", path, sizeof(path)) || !is_safe_sdcard_path(path)) {
+    if (!get_query_param(req, "path", path, sizeof(path)) || !wifi_is_safe_sdcard_path(path)) {
         return send_json_error(req, "400 Bad Request", "Invalid path");
     }
 
@@ -753,7 +713,7 @@ static esp_err_t handle_api_mkdir(httpd_req_t * req)
         !get_query_param(req, "name", folderName, sizeof(folderName))) {
         return send_json_error(req, "400 Bad Request", "Missing dir or name");
     }
-    if (!is_safe_sdcard_path(dirPath) || !is_safe_filename_component(folderName)) {
+    if (!wifi_is_safe_sdcard_path(dirPath) || !wifi_is_safe_filename_component(folderName)) {
         return send_json_error(req, "400 Bad Request", "Invalid folder path");
     }
     char fullPath[400];
@@ -772,7 +732,7 @@ static esp_err_t handle_api_rename(httpd_req_t * req)
     char fromPath[384], toPath[384];
     if (!get_query_param(req, "from", fromPath, sizeof(fromPath)) ||
         !get_query_param(req, "to", toPath, sizeof(toPath)) ||
-        !is_safe_sdcard_path(fromPath) || !is_safe_sdcard_path(toPath)) {
+        !wifi_is_safe_sdcard_path(fromPath) || !wifi_is_safe_sdcard_path(toPath)) {
         return send_json_error(req, "400 Bad Request", "Invalid path");
     }
     if (strcmp(fromPath, "/sdcard") == 0 || strcmp(toPath, "/sdcard") == 0) {
@@ -792,7 +752,7 @@ static esp_err_t handle_api_delete(httpd_req_t * req)
 {
     char path[384];
     if (!get_query_param(req, "path", path, sizeof(path)) ||
-        !is_safe_sdcard_path(path) || strcmp(path, "/sdcard") == 0) {
+        !wifi_is_safe_sdcard_path(path) || strcmp(path, "/sdcard") == 0) {
         return send_json_error(req, "400 Bad Request", "Invalid path");
     }
     struct stat st;
@@ -961,7 +921,7 @@ bool wifi_fileman_start(const char * defaultDir, bool forceAp)
     }
 
     ensure_status_mutex();
-    if (defaultDir && is_safe_sdcard_path(defaultDir)) {
+    if (defaultDir && wifi_is_safe_sdcard_path(defaultDir)) {
         snprintf(s_defaultDir, sizeof(s_defaultDir), "%s", defaultDir);
     } else {
         snprintf(s_defaultDir, sizeof(s_defaultDir), "/sdcard");

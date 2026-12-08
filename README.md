@@ -111,6 +111,22 @@ idf.py -p /dev/ttyACM0 flash monitor
 
 *(Replace `/dev/ttyACM0` with your board's serial port, e.g. `/dev/ttyUSB0` or `COMx`.)*
 
+## Automated Testing
+
+A three-level automated test suite is included via [`scripts/test.sh`](scripts/test.sh):
+
+- **Level 1 (`--host`)**: Compiles the real C64 core (`cpu`, `vic`, `pla`, `cia1`/`2`, `cartridge`, `reSID`, `c64_media_utils`, `wifi_fileman_utils`) natively on Linux with **ASan/UBSan** (`tests/host/`) and runs 11 unit/regression tests (cold boot to `READY.`, 6510/PLA banking, CIA1 timers & joysticks, VIC-II multi-sprite & top-border collisions, all 7 `.crt` mappers + Ultimax, `.d64` / `.d81` disk chains, `.t64` tape extraction, `reSID` waveform generation, URL/path security & JSON escaping).
+- **Level 2 (`--firmware`)**: Runs `idf.py build` and executes [`tools/check_build.py`](tools/check_build.py) to verify version consistency (`version.txt` ↔ `esp_app_desc`), Flash/IRAM/DRAM headroom budgets, critical `sdkconfig` flags, and static TTGO VGA32 hardware constraints.
+- **Level 3 (`--hil [PORT]`)**: Resets the connected TTGO VGA32 board over USB serial via [`tests/hil/smoke_test.py`](tests/hil/smoke_test.py) and verifies boot version, PSRAM OK, MicroSD mount, Core-1 isolated `Bridge ready:` banner, single boot, and zero panics/watchdogs.
+
+```bash
+./scripts/test.sh --host            # Fast ~2s host C++ test suite (no board required)
+./scripts/test.sh --firmware        # ESP-IDF build + memory/hardware guardrail
+./scripts/test.sh --all             # Run Level 1 + Level 2
+./scripts/test.sh --hil             # Run Level 3 live hardware smoke test on /dev/ttyACM0
+./scripts/test.sh --full            # Run Level 1 + Level 2 + Level 3 HIL
+```
+
 ## Partition Table
 
 Defined in [`partitions.csv`](partitions.csv) for 4 MB Flash and compatible with SD multi-boot bootloaders:

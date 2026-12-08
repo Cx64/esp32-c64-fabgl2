@@ -40,9 +40,13 @@ Copyright Frank Bösing, 2017
 
 static inline unsigned get_ccount(void)
 {
+#ifdef __XTENSA__
         unsigned r;
         asm volatile ("rsr %0, ccount" : "=r"(r));
         return r;
+#else
+        return (unsigned)(esp_timer_get_time() * 240ULL);
+#endif
 }
 
 void disableEventResponder(void);
