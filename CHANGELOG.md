@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and firmware versioning is tracked in [`version.txt`](version.txt).
 
+## [0.15] - 2026-12-09
+
+### Changed
+- **Confined MicroSD Storage to `/sdcard/c64`** ([`main/c64_fabgl_bridge.cpp`](main/c64_fabgl_bridge.cpp), [`main/wifi_fileman.cpp`](main/wifi_fileman.cpp), [`main/wifi_fileman_utils.h`](main/wifi_fileman_utils.h), [`main/savestate.cpp`](main/savestate.cpp)):
+  - Automatically creates `/sdcard/c64` on MicroSD mount and confines all C64 emulator I/O inside it—protecting shared/multi-boot root files on `/sdcard`.
+  - Moved Save States to `/sdcard/c64/saves/`, Screenshots to `/sdcard/c64/screenshots/`, optional Wi-Fi credentials to `/sdcard/c64/wifi.txt`, and PS/2 recovery file to `/sdcard/c64/ps2.txt`.
+  - Rooted the `F12` OSD file browser and the `F6` Wi-Fi Web File Manager at `/sdcard/c64` with full navigation into any subdirectory beneath `/sdcard/c64` and server/UI guards preventing ascent above `/sdcard/c64`.
+  - Updated Level 1 path security tests (`test_wifi_fileman_utils_security_and_json`) and documentation ([`README.md`](README.md), [`ROADMAP.md`](ROADMAP.md), [`GEMINI.md`](GEMINI.md)) for `v0.15`.
+
 ## [0.14] - 2026-12-08
 
 ### Added

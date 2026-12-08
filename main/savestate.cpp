@@ -146,7 +146,7 @@ void savestate_build_slot_path(const char * savesDir,
     if (!outPath || outCap == 0) {
         return;
     }
-    const char * dir = (savesDir && savesDir[0]) ? savesDir : "/sdcard/saves";
+    const char * dir = (savesDir && savesDir[0]) ? savesDir : "/sdcard/c64/saves";
     if (slot < 1) slot = 1;
     if (slot > SAVESTATE_NUM_SLOTS) slot = SAVESTATE_NUM_SLOTS;
 

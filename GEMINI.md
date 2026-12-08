@@ -24,7 +24,7 @@ This project implements the Commodore 64 emulator (based on the MCUME / Teensy64
    - **Rendering Architecture**: **scanline-by-scanline** rendering in `IRAM_ATTR` from a compact 4-bit indexed buffer (160 bytes/line in internal SRAM, zero PSRAM accesses inside the ISR) via an **RGB222** pixel-pair LUT precomputed with `createRawPixel()`, **without allocating a full RGB222 framebuffer in internal DRAM**.
 
 4. **PS/2 & C64 Wireless Input (`fabgl::PS2Controller` / `fabgl::BLEHIDHost`)**
-   - **Configuration**: `fabgl::PS2Controller` initialized with `fabgl::PS2Preset::KeyboardPort0_MousePort1` and **`fabgl::ItalianLayout` (`IT`)** by default (toggleable `IT`/`US` from OSD via `F9`). Defaults to wired PS/2 via the ULP FSM coprocessor (`CONFIG_ULP_COPROC_ENABLED=y`, `CONFIG_ULP_COPROC_RESERVE_MEM=4096`) and releases unused BT memory via `esp_bt_mem_release(ESP_BT_MODE_BTDM)`; can be switched via **`F4`** in the `F12` OSD (persisted in NVS `c64cfg/ble_in`, reboots cleanly) to **C64 Wireless Mode** using FabGL2 v2.0.0's NimBLE Core-0 `BLEHIDHost` (`F5` clears bonded devices; holding `BOOT`/`GPIO 0` at boot or placing `/sdcard/ps2.txt` reverts to PS/2).
+   - **Configuration**: `fabgl::PS2Controller` initialized with `fabgl::PS2Preset::KeyboardPort0_MousePort1` and **`fabgl::ItalianLayout` (`IT`)** by default (toggleable `IT`/`US` from OSD via `F9`). Defaults to wired PS/2 via the ULP FSM coprocessor (`CONFIG_ULP_COPROC_ENABLED=y`, `CONFIG_ULP_COPROC_RESERVE_MEM=4096`) and releases unused BT memory via `esp_bt_mem_release(ESP_BT_MODE_BTDM)`; can be switched via **`F4`** in the `F12` OSD (persisted in NVS `c64cfg/ble_in`, reboots cleanly) to **C64 Wireless Mode** using FabGL2 v2.0.0's NimBLE Core-0 `BLEHIDHost` (`F5` clears bonded devices; holding `BOOT`/`GPIO 0` at boot or placing `/sdcard/c64/ps2.txt` reverts to PS/2).
    - **TTGO VGA32 PS/2 Pinout** (ULP FSM mode):
      - Port 0 (Keyboard): `CLK = GPIO 33`, `DATA = GPIO 32`
      - Port 1 (Mouse): `CLK = GPIO 26`, `DATA = GPIO 27`
@@ -32,7 +32,7 @@ This project implements the Commodore 64 emulator (based on the MCUME / Teensy64
      - Full C64 8x8 keyboard matrix with Italian layout symbol translation (`Shift`, `AltGr`, accented keys, `LAlt + Arrows` for C64 cursor keys).
      - **Joystick Port 2** mapped to **Arrow keys** + **Ctrl** (Fire).
      - **Port 1 Mouse (PS/2 & BLE)**: Selectable in `F12 -> F2 Settings` (`OFF` / `1351` via SID `$D419`/`$D41A` + CIA1 Port 1 buttons / `PADDLE` / `JOY1` / `JOY2`, persisted in NVS `c64cfg/mouse_mode`).
-     - **`F12` key**: open/close OSD menu for browsing/loading `.prg`, `.d64`, `.d81`, `.t64`, `.crt` (`F2` opens Settings; `F3` Save States; `F4` toggles `PS/2` ↔ `BLE`; `F5` clears BLE bonds in BLE mode; `F6` toggles Core-0 Wi-Fi Web File Manager; `F7` / `[EJECT CRT]` unloads cartridge).
+     - **`F12` key**: open/close OSD menu for browsing/loading `.prg`, `.d64`, `.d81`, `.t64`, `.crt` inside `/sdcard/c64` (`F1` saves screenshot; `F2` opens Settings; `F3` Save States; `F4` toggles `PS/2` ↔ `BLE`; `F5` clears BLE bonds in BLE mode; `F6` toggles Core-0 Wi-Fi Web File Manager; `F7` / `[EJECT CRT]` unloads cartridge).
 
 5. **Audio (`driver/dac_continuous.h`)**
    - **Mono Output exclusively on `GPIO 25`**: channel `DAC_CHANNEL_MASK_CH0` via the official ESP-IDF v6 `driver/dac_continuous.h` driver at **`22050 Hz`** (SID synthesis via `reSID`).
@@ -40,7 +40,7 @@ This project implements the Commodore 64 emulator (based on the MCUME / Teensy64
    - **LEGACY API PROHIBITION**: never use legacy `driver/i2s.h` or `i2s_set_dac_mode`. Use `DAC_DIGI_CLK_SRC_DEFAULT` to avoid interfering with the APLL used by FabGL2's VGA pixel clock.
 
 6. **MicroSD Storage (`esp_vfs_fat_sdspi_mount`)**
-   - FAT32 filesystem mounted at `/sdcard` via SPI bus (`SPI2_HOST`) and `esp_vfs_fat_sdspi_mount`.
+   - FAT32 filesystem mounted at `/sdcard` via SPI bus (`SPI2_HOST`) and `esp_vfs_fat_sdspi_mount`, with all emulator reads, writes, save states (`/sdcard/c64/saves/`), screenshots (`/sdcard/c64/screenshots/`), Web File Manager access, and config/recovery files strictly confined inside `/sdcard/c64` (auto-created on mount).
    - **TTGO VGA32 MicroSD SPI Pinout**:
      - `MOSI = GPIO 12`
      - `MISO = GPIO 2` (with pull-up enabled)

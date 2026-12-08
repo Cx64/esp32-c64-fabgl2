@@ -26,7 +26,7 @@ struct WifiFilemanStatus {
 };
 
 /* Start on-demand Wi-Fi + HTTP file manager (Core 0 only).
- * If forceAp is false and STA credentials exist in NVS ("c64wifi") or /sdcard/wifi.txt,
+ * If forceAp is false and STA credentials exist in NVS ("c64wifi") or /sdcard/c64/wifi.txt,
  * attempts STA first with a 10 s timeout before falling back to SoftAP ("C64-VGA32"). */
 bool wifi_fileman_start(const char * defaultDir, bool forceAp);
 

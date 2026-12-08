@@ -37,8 +37,8 @@ static inline void wifi_url_decode_in_place(char * s)
 
 static inline bool wifi_is_safe_sdcard_path(const char * p)
 {
-    if (!p || strncmp(p, "/sdcard", 7) != 0) return false;
-    if (p[7] != '\0' && p[7] != '/') return false;
+    if (!p || strncmp(p, "/sdcard/c64", 11) != 0) return false;
+    if (p[11] != '\0' && p[11] != '/') return false;
     if (strstr(p, "//") != nullptr) return false;
     const size_t len = strlen(p);
     if (len >= 3 && strcmp(p + len - 3, "/..") == 0) return false;

@@ -10,9 +10,9 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
   - **CPU1**: Dedicated 100% to `VGADirectController::ISRHandler` (`IRAM_ATTR`, 4 scanlines per callback). To prevent PSRAM cache stalls inside the VGA interrupt, completed scanlines are packed into a compact 31.25 KB 4-bit nibble index buffer in internal SRAM (`160 B/line`) and expanded on the fly via a precomputed RGB222 pair LUT—without allocating a full RGB222 framebuffer in internal DRAM.
   - **CPU0**: Configured via `CONFIG_ESP_MAIN_TASK_AFFINITY_CPU0=y` to run C64 CPU/VIC/reSID emulation, PS/2 keyboard polling, MicroSD SPI transfers, and DAC DMA.
 - **PS/2 & C64 Wireless Mode (BLE HID) with Italian & US Layouts and Mouse Support**: Driven by `fabgl::PS2Controller` (`PS2Preset::KeyboardPort0_MousePort1`) either physically on the ULP FSM coprocessor (default) or wirelessly via **FabGL2 v2.0.0** `fabgl::BLEHIDHost` (Bluetooth LE HID keyboards & mice on Core 0, toggled with **`F4`** in the `F12` OSD). Defaults to **Italian (`IT`) layout** (switchable between `IT` and `US` with `F9` or `F2` Settings, saved in NVS), with full C64 8×8 keyboard matrix mapping, Joystick Port 2 emulation, and selectable Port 1 Mouse emulation (**Commodore 1351** via `$D419`/`$D41A`, **Paddle**, **`JOY1`**, **`JOY2`**) via **`F2`** Settings.
-- **OSD File Browser (`F12`), Cartridges & Virtual IEC Drive**: Browse `.prg` files, subdirectories, `.d64` (1541) / `.d81` (1581) disk images, `.t64` tape containers, and `.crt` cartridges on MicroSD (`/sdcard/c64` or `/sdcard`). Selecting a `.prg`/tape entry triggers a cold reset and injects it into C64 RAM once `READY.` appears, queuing `RUN`. `.crt` cartridges (Generic 8/16 KB/Ultimax, Simons' BASIC, Ocean Type 1, C64GS, Dinamic, Magic Desk, and EasyFlash up to 1 MB) bank directly out of PSRAM with `F7` / `[EJECT CRT]` ejection. Multi-file disk/tape titles and disk saves are served via Virtual 1541/1581 IEC Device 8 & Kernal traps (`LOAD`, `SAVE`, `@0:` overwrite, `S0:` scratch, `OPEN`/`CHKIN`/`CHKOUT`/`CHRIN`/`CHROUT`/`CLOSE`, directory `"$"`, and `U1`/`U2`/`B-R`/`B-W` sector access) backed by a **PSRAM disk image cache** (~175 KB `.d64` / 800 KB `.d81` buffered on mount and synced back to MicroSD on writes).
+- **OSD File Browser (`F12`), Cartridges & Virtual IEC Drive**: Browse `.prg` files, subdirectories, `.d64` (1541) / `.d81` (1581) disk images, `.t64` tape containers, and `.crt` cartridges inside `/sdcard/c64` on MicroSD (auto-created on mount, keeping all C64 files isolated from the card root). Selecting a `.prg`/tape entry triggers a cold reset and injects it into C64 RAM once `READY.` appears, queuing `RUN`. `.crt` cartridges (Generic 8/16 KB/Ultimax, Simons' BASIC, Ocean Type 1, C64GS, Dinamic, Magic Desk, and EasyFlash up to 1 MB) bank directly out of PSRAM with `F7` / `[EJECT CRT]` ejection. Multi-file disk/tape titles and disk saves are served via Virtual 1541/1581 IEC Device 8 & Kernal traps (`LOAD`, `SAVE`, `@0:` overwrite, `S0:` scratch, `OPEN`/`CHKIN`/`CHKOUT`/`CHRIN`/`CHROUT`/`CLOSE`, directory `"$"`, and `U1`/`U2`/`B-R`/`B-W` sector access) backed by a **PSRAM disk image cache** (~175 KB `.d64` / 800 KB `.d81` buffered on mount and synced back to MicroSD on writes).
 - **ESP-IDF v6 Continuous DAC Audio**: Mono output strictly on **`GPIO 25`** (`DAC_CHANNEL_MASK_CH0`, `DAC_DIGI_CLK_SRC_DEFAULT`) via `driver/dac_continuous.h` so it never conflicts with the VGA APLL or PS/2 Mouse `CLK` (`GPIO 26`).
-- **On-Demand Wi-Fi Web File Manager (`F6` in OSD)**: Start a lightweight Core-0 HTTP file server right from the `F12` menu to upload (drag & drop), download, rename, create folders, and delete files on MicroSD from any PC or phone browser—without removing the SD card from the enclosure. Connects to your home Wi-Fi (configured in the Web UI or `/sdcard/wifi.txt`) or falls back automatically to SoftAP (`C64-VGA32` / `commodore64` at `http://192.168.4.1`), and shuts down completely on exit (`0%` overhead during emulation).
+- **On-Demand Wi-Fi Web File Manager (`F6` in OSD)**: Start a lightweight Core-0 HTTP file server right from the `F12` menu to upload (drag & drop), download, rename, create folders, and delete files under `/sdcard/c64` (including its subdirectories) from any PC or phone browser—without removing the SD card from the enclosure. Connects to your home Wi-Fi (configured in the Web UI or `/sdcard/c64/wifi.txt`) or falls back automatically to SoftAP (`C64-VGA32` / `commodore64` at `http://192.168.4.1`), and shuts down completely on exit (`0%` overhead during emulation).
 - **ESP32 Rev `v1.0` Compatibility**: Built with `CONFIG_SPIRAM=y`, `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`, and `CONFIG_SPIRAM_CACHE_WORKAROUND=y` for reliable PSRAM access on the `ESP32-PICO-D4`.
 
 ## Hardware & Pinout (LilyGO TTGO VGA32)
@@ -38,10 +38,10 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 | **`Arrow Keys` + `Ctrl`** (or Numpad `0` / `Ins`) | Joystick Port 2 directions + Fire |
 | **`Left Alt` + `Arrow Keys`** | C64 Cursor keys (`CRSR` Up/Down/Left/Right) for BASIC editing |
 | **`F11`** | Swap Joystick Port 1 / Port 2 |
-| **`Left Alt + F5`** | Quick Save Snapshot (Slot 1, `/sdcard/saves/`) |
-| **`Left Alt + F9`** | Quick Load Snapshot (Slot 1, `/sdcard/saves/`) |
+| **`Left Alt + F5`** | Quick Save Snapshot (Slot 1, `/sdcard/c64/saves/`) |
+| **`Left Alt + F9`** | Quick Load Snapshot (Slot 1, `/sdcard/c64/saves/`) |
 | **`Left Alt + W`** | Toggle Warp / Turbo Mode (uncapped speed) |
-| **`PrintScreen`** / **`Left Alt + F1`** | Save pixel-perfect 4-bit `.bmp` Screenshot (`/sdcard/screenshots/`) |
+| **`PrintScreen`** / **`Left Alt + F1`** | Save pixel-perfect 4-bit `.bmp` Screenshot (`/sdcard/c64/screenshots/`) |
 | **`F1` – `F8`** | C64 Function keys `F1` – `F8` |
 | **`Esc`** | `RUN/STOP` |
 | **`Tab`** | C64 `CTRL` key |
@@ -62,7 +62,7 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 | **`Left` / `Right` / `PgUp` / `PgDn`** | Jump 10 items |
 | **`Enter`** | Open folder or `.d64`/`.d81`/`.t64` image / mount `.crt` / load and run `.prg` |
 | **`Backspace`** | Go back to parent folder / exit `.d64`/`.d81`/`.t64` view |
-| **`F1`** | Capture clean pixel-perfect `.bmp` Screenshot to `/sdcard/screenshots/` |
+| **`F1`** | Capture clean pixel-perfect `.bmp` Screenshot to `/sdcard/c64/screenshots/` |
 | **`F2`** | Open **Settings** menu (`Palette`, `SID 6581/8580`, `Volume/Mute`, `Warp`, `Mouse Port 1`, `PS/2↔BLE`, `Kbd`, `VGA`, `Joy`, `Perf`) |
 | **`F3`** | Open **Save States** manager (4 per-game MicroSD slots: Save/Load/Delete) |
 | **`F4`** | Toggle Input Mode (**`PS/2`** ↔ **`BLE`** Wireless, persisted in NVS, reboots) |
@@ -73,16 +73,16 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 | **`F9`** | Toggle keyboard layout (`IT` ↔ `US`, persisted in NVS) |
 | **`F10`** | Toggle VGA timing (`60Hz` ↔ `75Hz`, persisted in NVS) |
 | **`F11`** | Swap Joystick Port 1 / Port 2 |
-| **`Left Alt + F5`** | Quick Save Snapshot (Slot 1, `/sdcard/saves/`) |
-| **`Left Alt + F9`** | Quick Load Snapshot (Slot 1, `/sdcard/saves/`) |
+| **`Left Alt + F5`** | Quick Save Snapshot (Slot 1, `/sdcard/c64/saves/`) |
+| **`Left Alt + F9`** | Quick Load Snapshot (Slot 1, `/sdcard/c64/saves/`) |
 | **`Left Alt + W`** | Toggle Warp / Turbo Mode (uncapped speed) |
-| **`PrintScreen`** / **`Left Alt + F1`** | Save pixel-perfect 4-bit `.bmp` Screenshot (`/sdcard/screenshots/`) |
+| **`PrintScreen`** / **`Left Alt + F1`** | Save pixel-perfect 4-bit `.bmp` Screenshot (`/sdcard/c64/screenshots/`) |
 | **`Esc` / `F12`** | Close OSD |
 
 ## MicroSD Card Setup
 
 1. Format a MicroSD card as **FAT32**.
-2. Place your `.prg`, `.d64`, `.d81`, `.t64`, and `.crt` files inside `/c64` on the card (if `/sdcard/c64` exists, the browser opens it automatically; otherwise it falls back to `/sdcard`).
+2. Place your `.prg`, `.d64`, `.d81`, `.t64`, and `.crt` files inside `/c64` on the card (all C64 reads, saves, snapshots under `/c64/saves/`, screenshots under `/c64/screenshots/`, and Web File Manager actions are strictly confined inside `/sdcard/c64`, which is auto-created at boot).
 3. Insert the card into the TTGO VGA32 slot and press **`F12`** while running to browse and launch programs.
 
 ### Disk & Fastloader Compatibility
@@ -167,8 +167,8 @@ The firmware version is tracked in [`version.txt`](version.txt), which ESP-IDF a
 - [`main/cartridge.h`](main/cartridge.h) / [`main/cartridge.cpp`](main/cartridge.cpp) — `.CRT` cartridge parser and PSRAM mapper engine (Generic, Simons' BASIC, Ocean Type 1, C64GS, Dinamic, Magic Desk, EasyFlash)
 - [`main/disk_writer.h`](main/disk_writer.h) / [`main/disk_writer.cpp`](main/disk_writer.cpp) — Portable `.D64`/`.D81` BAM/directory write-back, scratch, and MicroSD `SAVE` helper
 - [`main/mouse_emu.h`](main/mouse_emu.h) / [`main/mouse_emu.cpp`](main/mouse_emu.cpp) — Portable Commodore 1351 (`POTX`/`POTY`), Paddle, and Mouse-to-Joystick emulator
-- [`main/savestate.h`](main/savestate.h) / [`main/savestate.cpp`](main/savestate.cpp) — Portable CRC32-validated C64 save-state snapshot engine
-- [`main/screenshot.h`](main/screenshot.h) / [`main/screenshot.cpp`](main/screenshot.cpp) — Portable 4-bit indexed `.bmp` screenshot writer (`/sdcard/screenshots/`)
+- [`main/savestate.h`](main/savestate.h) / [`main/savestate.cpp`](main/savestate.cpp) — Portable CRC32-validated C64 save-state snapshot engine (`/sdcard/c64/saves/`)
+- [`main/screenshot.h`](main/screenshot.h) / [`main/screenshot.cpp`](main/screenshot.cpp) — Portable 4-bit indexed `.bmp` screenshot writer (`/sdcard/c64/screenshots/`)
 - [`main/wifi_fileman.h`](main/wifi_fileman.h) / [`main/wifi_fileman.cpp`](main/wifi_fileman.cpp) — On-demand Core-0 Wi-Fi AP/STA + `esp_http_server` SD card web file manager
 - [`main/go.cpp`](main/go.cpp) — Dual-core task orchestration (`CPU0` I/O & audio task alongside C64 main loop)
 - [`main/emuapi.cpp`](main/emuapi.cpp) — Emulator hardware abstraction layer adapted to the FabGL2 bridge

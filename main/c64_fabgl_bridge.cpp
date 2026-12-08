@@ -101,11 +101,13 @@ static uint8_t s_paletteRGB222[16][3];
 /* =========================================================================
  * Storage & OSD File Browser (.prg and .d64 support)
  * ========================================================================= */
+static constexpr const char * C64_SD_ROOT = "/sdcard/c64";
+
 static sdmmc_card_t * s_sdCard    = nullptr;
 static bool           s_sdMounted = false;
 static bool           s_spiBusInit = false;
-static char           s_romsDir[128] = "/sdcard";
-static char           s_curDir[256]  = "/sdcard";
+static char           s_romsDir[128] = "/sdcard/c64";
+static char           s_curDir[256]  = "/sdcard/c64";
 static char           s_mountedD64[256] = "";
 static char           s_mountedT64[256] = "";
 static char           s_selectedFile[128] = "";
@@ -496,15 +498,30 @@ static bool mount_sdcard(void)
 
     s_sdMounted = true;
     struct stat st;
-    if (stat("/sdcard/c64", &st) == 0 && S_ISDIR(st.st_mode)) {
-        snprintf(s_romsDir, sizeof(s_romsDir), "/sdcard/c64");
-        snprintf(s_curDir, sizeof(s_curDir), "/sdcard/c64");
-    } else {
-        snprintf(s_romsDir, sizeof(s_romsDir), "/sdcard");
-        snprintf(s_curDir, sizeof(s_curDir), "/sdcard");
+    if (stat(C64_SD_ROOT, &st) != 0) {
+        mkdir(C64_SD_ROOT, 0775);
     }
-    ESP_LOGI(TAG, "MicroSD mounted at /sdcard (initial dir: %s)", s_curDir);
+    snprintf(s_romsDir, sizeof(s_romsDir), "%s", C64_SD_ROOT);
+    snprintf(s_curDir, sizeof(s_curDir), "%s", C64_SD_ROOT);
+    ESP_LOGI(TAG, "MicroSD mounted at /sdcard (root: %s)", s_curDir);
     return true;
+}
+
+static void ascend_sd_cur_dir(void)
+{
+    if (strcmp(s_curDir, C64_SD_ROOT) == 0) {
+        return;
+    }
+    char * slash = strrchr(s_curDir, '/');
+    if (slash && slash > s_curDir) {
+        *slash = '\0';
+        const size_t rootLen = strlen(C64_SD_ROOT);
+        if (strncmp(s_curDir, C64_SD_ROOT, rootLen) != 0) {
+            snprintf(s_curDir, sizeof(s_curDir), "%s", C64_SD_ROOT);
+        }
+    } else {
+        snprintf(s_curDir, sizeof(s_curDir), "%s", C64_SD_ROOT);
+    }
 }
 
 /* =========================================================================
@@ -980,7 +997,7 @@ static void scan_sd_directory(void)
         return;
     }
 
-    if (strcmp(s_curDir, "/sdcard") != 0) {
+    if (strcmp(s_curDir, C64_SD_ROOT) != 0) {
         BrowserEntry & up = s_entries[s_entryCount++];
         memset(&up, 0, sizeof(up));
         snprintf(up.name, sizeof(up.name), "..");
@@ -998,7 +1015,7 @@ static void scan_sd_directory(void)
 
     DIR * dir = opendir(s_curDir);
     if (!dir) {
-        snprintf(s_curDir, sizeof(s_curDir), "/sdcard");
+        snprintf(s_curDir, sizeof(s_curDir), "%s", C64_SD_ROOT);
         dir = opendir(s_curDir);
     }
     if (!dir) {
@@ -1141,7 +1158,7 @@ static void render_states_osd(void)
 
     for (int i = 0; i < SAVESTATE_NUM_SLOTS; ++i) {
         char path[256];
-        savestate_build_slot_path("/sdcard/saves", active_game_label(), i + 1, path, sizeof(path));
+        savestate_build_slot_path("/sdcard/c64/saves", active_game_label(), i + 1, path, sizeof(path));
         uint32_t sz = 0;
         const bool exists = s_sdMounted && savestate_slot_exists(path, &sz);
 
@@ -1997,13 +2014,8 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                 if (s_browserView != VIEW_SD_DIR) {
                     scan_sd_directory();
                     needRedraw = true;
-                } else if (strcmp(s_curDir, "/sdcard") != 0) {
-                    char * slash = strrchr(s_curDir, '/');
-                    if (slash && slash != s_curDir) {
-                        *slash = '\0';
-                    } else {
-                        snprintf(s_curDir, sizeof(s_curDir), "/sdcard");
-                    }
+                } else if (strcmp(s_curDir, C64_SD_ROOT) != 0) {
+                    ascend_sd_cur_dir();
                     scan_sd_directory();
                     needRedraw = true;
                 }
@@ -2020,12 +2032,7 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                         if (s_browserView != VIEW_SD_DIR) {
                             scan_sd_directory();
                         } else {
-                            char * slash = strrchr(s_curDir, '/');
-                            if (slash && slash != s_curDir) {
-                                *slash = '\0';
-                            } else {
-                                snprintf(s_curDir, sizeof(s_curDir), "/sdcard");
-                            }
+                            ascend_sd_cur_dir();
                             scan_sd_directory();
                         }
                         needRedraw = true;
@@ -2189,11 +2196,11 @@ void c64_bridge_init(void)
     /* 3. Input: PS/2 (ULP FSM) or C64 Wireless Mode (BLE HID on Core 0), with PS/2 failsafe recovery */
     if (s_useBleInput) {
         struct stat st;
-        if (s_sdMounted && stat("/sdcard/ps2.txt", &st) == 0) {
+        if (s_sdMounted && stat("/sdcard/c64/ps2.txt", &st) == 0) {
             s_useBleInput = false;
             save_preferences();
-            unlink("/sdcard/ps2.txt");
-            ESP_LOGW(TAG, "Recovery file /sdcard/ps2.txt found: reverting input mode to PS/2");
+            unlink("/sdcard/c64/ps2.txt");
+            ESP_LOGW(TAG, "Recovery file /sdcard/c64/ps2.txt found: reverting input mode to PS/2");
         } else {
             gpio_config_t ioConf = {};
             ioConf.pin_bit_mask = (1ULL << GPIO_NUM_0);
@@ -2213,7 +2220,7 @@ void c64_bridge_init(void)
 
     if (s_useBleInput) {
         fabgl::PS2Controller::setBluetoothInput(true);
-        ESP_LOGI(TAG, "C64 Wireless Mode (BLE HID) active: put BLE keyboard/mouse in pairing mode (revert: F4 in OSD, hold IO0 at boot, or create /sdcard/ps2.txt)");
+        ESP_LOGI(TAG, "C64 Wireless Mode (BLE HID) active: put BLE keyboard/mouse in pairing mode (revert: F4 in OSD, hold IO0 at boot, or create /sdcard/c64/ps2.txt)");
     } else {
         fabgl::PS2Controller::setBluetoothInput(false);
         esp_err_t btRel = esp_bt_mem_release(ESP_BT_MODE_BTDM);
@@ -2568,10 +2575,12 @@ void c64_bridge_service_state_ops(void)
         return;
     }
 
+    mkdir(C64_SD_ROOT, 0775);
+
     if (op == 4) {
-        mkdir("/sdcard/screenshots", 0775);
+        mkdir("/sdcard/c64/screenshots", 0775);
         char snapPath[256];
-        if (screenshot_build_next_path("/sdcard/screenshots", active_game_label(), snapPath, sizeof(snapPath)) &&
+        if (screenshot_build_next_path("/sdcard/c64/screenshots", active_game_label(), snapPath, sizeof(snapPath)) &&
             screenshot_save_bmp4(snapPath, s_packedScanlines, C64_VGA_WIDTH, C64_VGA_HEIGHT, s_videoPalette)) {
             const char * base = strrchr(snapPath, '/');
             snprintf(s_statusMsg, sizeof(s_statusMsg), "Saved: %.32s", base ? (base + 1) : snapPath);
@@ -2585,9 +2594,9 @@ void c64_bridge_service_state_ops(void)
         return;
     }
 
-    mkdir("/sdcard/saves", 0775);
+    mkdir("/sdcard/c64/saves", 0775);
     char path[256];
-    savestate_build_slot_path("/sdcard/saves", active_game_label(), slot, path, sizeof(path));
+    savestate_build_slot_path("/sdcard/c64/saves", active_game_label(), slot, path, sizeof(path));
 
     char errMsg[41] = {0};
     if (op == 1) {

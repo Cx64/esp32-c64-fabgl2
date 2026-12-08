@@ -649,16 +649,19 @@ static bool test_wifi_fileman_utils_security_and_json(void)
     wifi_url_decode_in_place(s1);
     TEST_ASSERT(strcmp(s1, "Bubble Bobble (EU)+1.crt") == 0);
 
-    /* Safe SD paths */
-    TEST_ASSERT(wifi_is_safe_sdcard_path("/sdcard"));
+    /* Safe SD paths (strictly confined under /sdcard/c64) */
+    TEST_ASSERT(wifi_is_safe_sdcard_path("/sdcard/c64"));
+    TEST_ASSERT(wifi_is_safe_sdcard_path("/sdcard/c64/saves"));
     TEST_ASSERT(wifi_is_safe_sdcard_path("/sdcard/c64/Lemmings.crt"));
     TEST_ASSERT(!wifi_is_safe_sdcard_path(nullptr));
-    TEST_ASSERT(!wifi_is_safe_sdcard_path("/sdcard2"));
+    TEST_ASSERT(!wifi_is_safe_sdcard_path("/sdcard"));
+    TEST_ASSERT(!wifi_is_safe_sdcard_path("/sdcard/c64_other"));
+    TEST_ASSERT(!wifi_is_safe_sdcard_path("/sdcard/other/a.prg"));
     TEST_ASSERT(!wifi_is_safe_sdcard_path("/etc/passwd"));
-    TEST_ASSERT(!wifi_is_safe_sdcard_path("/sdcard/.."));
+    TEST_ASSERT(!wifi_is_safe_sdcard_path("/sdcard/c64/.."));
     TEST_ASSERT(!wifi_is_safe_sdcard_path("/sdcard/c64/../secret"));
-    TEST_ASSERT(!wifi_is_safe_sdcard_path("/sdcard//c64"));
-    TEST_ASSERT(!wifi_is_safe_sdcard_path("/sdcard/."));
+    TEST_ASSERT(!wifi_is_safe_sdcard_path("/sdcard/c64//saves"));
+    TEST_ASSERT(!wifi_is_safe_sdcard_path("/sdcard/c64/."));
 
     /* Safe filename components */
     TEST_ASSERT(wifi_is_safe_filename_component("Airwolf.crt"));

@@ -9,7 +9,7 @@ Planned and candidate enhancements for **esp32-c64-fabgl2** on the **LilyGO TTGO
 - **`.T64` Tape Containers**: `.t64` directory parsing, instant PRG staging, and Kernal `LOAD` lookups directly in the `F12` OSD browser.
 
 ### 2. ~~Save States (Instant Snapshots)~~ *(Implemented in v0.10)*
-- Captures and restores the full C64 machine state (~67 KB with IEEE CRC32 validation: 64 KB main RAM, 1 KB Color RAM, MOS 6510/PLA registers, VIC-II state, CIA1/CIA2 timers/TOD, `reSID` register shadow, and cartridge bank/EasyFlash RAM) under `/sdcard/saves/`.
+- Captures and restores the full C64 machine state (~67 KB with IEEE CRC32 validation: 64 KB main RAM, 1 KB Color RAM, MOS 6510/PLA registers, VIC-II state, CIA1/CIA2 timers/TOD, `reSID` register shadow, and cartridge bank/EasyFlash RAM) under `/sdcard/c64/saves/`.
 - Accessible via **`F3`** inside the `F12` OSD menu (4 per-game slots: Save, Load, Delete) and **`LAlt + F5`** / **`LAlt + F9`** Quick Save / Quick Load hotkeys during emulation.
 
 ### 3. ~~`SAVE` Support to MicroSD (and `.D64` / `.D81` Write-Back)~~ *(Implemented in v0.11)*
@@ -26,16 +26,16 @@ Planned and candidate enhancements for **esp32-c64-fabgl2** on the **LilyGO TTGO
 - **Warp / Turbo Mode**: lifts the 50.125 Hz PAL frame cap cleanly (pausing audio pacing and yielding safely to Core 0 watchdog), toggled via **`Left Alt + W`** during emulation or inside **`F2` Settings**.
 
 ### 6. ~~Pixel-Perfect Screenshots to MicroSD~~ *(Implemented in v0.14)*
-- Dumps the 4-bit `320×200` indexed SRAM framebuffer directly into pixel-perfect 4-bpp uncompressed `.bmp` files (32,118 bytes with the active palette's 24-bit RGB888 table) under `/sdcard/screenshots/` (`<game>_0001.bmp`).
+- Dumps the 4-bit `320×200` indexed SRAM framebuffer directly into pixel-perfect 4-bpp uncompressed `.bmp` files (32,118 bytes with the active palette's 24-bit RGB888 table) under `/sdcard/c64/screenshots/` (`<game>_0001.bmp`).
 - Triggered via **`F1`** inside the `F12` OSD menu or **`PrintScreen`** / **`Left Alt + F1`** during emulation with zero heap allocation spikes.
 
 ### 7. ~~On-Demand Wi-Fi Web File Manager~~ *(Implemented in v0.8)*
 - Wi-Fi AP/STA HTTP file manager toggled via `F6` inside the `F12` OSD—and **completely stopped during emulation** so Wi-Fi imposes zero CPU, IRAM, or audio/VGA timing overhead.
-- Supports home Wi-Fi STA credentials (NVS `c64wifi` or `/sdcard/wifi.txt`) with 10-second fallback to SoftAP (`C64-VGA32` / `commodore64` at `http://192.168.4.1`), multi-file drag-and-drop uploads, downloads, rename, mkdir, and delete without removing the card from the LEGO enclosure.
+- Supports home Wi-Fi STA credentials (NVS `c64wifi` or `/sdcard/c64/wifi.txt`) with 10-second fallback to SoftAP (`C64-VGA32` / `commodore64` at `http://192.168.4.1`), multi-file drag-and-drop uploads, downloads, rename, mkdir, and delete without removing the card from the LEGO enclosure.
 
 ### 8. ~~C64 Wireless Mode (Bluetooth LE Keyboard & Mouse)~~ *(Implemented in v0.9)*
 - Uses **FabGL2 v2.0.0** `BLEHIDHost` (NimBLE BLE-only host & controller pinned to Core 0, PSRAM dynamic allocations, Just Works pairing, persistent NVS bonding) to map Bluetooth LE HID keyboards and mice onto `PS2Controller`'s virtual ports.
-- Toggled between **PS/2** and **BLE Wireless** via **`F4`** inside the `F12` OSD menu (persisted in NVS `c64cfg/ble_in` and applied cleanly across reboot), with **`F5`** (`Unpair`) calling `BLEHIDHost::forgetDevices()`, a live connected-device counter in the OSD, automatic `esp_bt_mem_release(ESP_BT_MODE_BTDM)` when running in PS/2 mode, and failsafe PS/2 recovery via holding `BOOT` (`GPIO 0`) at power-on or creating `/sdcard/ps2.txt`.
+- Toggled between **PS/2** and **BLE Wireless** via **`F4`** inside the `F12` OSD menu (persisted in NVS `c64cfg/ble_in` and applied cleanly across reboot), with **`F5`** (`Unpair`) calling `BLEHIDHost::forgetDevices()`, a live connected-device counter in the OSD, automatic `esp_bt_mem_release(ESP_BT_MODE_BTDM)` when running in PS/2 mode, and failsafe PS/2 recovery via holding `BOOT` (`GPIO 0`) at power-on or creating `/sdcard/c64/ps2.txt`.
 
 ### 9. Bluetooth Gamepad Support (BLE / Classic)
 - Add wireless gamepad support (e.g., 8BitDo or standard BLE HID controllers) mapped to C64 Joystick Ports 1 & 2, building on FabGL2 v2.0.0's NimBLE / `BLEHIDHost` HID report parser.

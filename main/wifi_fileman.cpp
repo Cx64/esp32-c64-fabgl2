@@ -43,7 +43,7 @@ static httpd_handle_t     s_httpd            = nullptr;
 static esp_event_handler_instance_t s_wifiEvtInst = nullptr;
 static esp_event_handler_instance_t s_ipEvtInst   = nullptr;
 
-static char               s_defaultDir[256]  = "/sdcard";
+static char               s_defaultDir[256]  = "/sdcard/c64";
 static volatile bool      s_active           = false;
 static volatile bool      s_pendingStaHttpd  = false;
 static volatile bool      s_pendingApFallback = false;
@@ -108,7 +108,7 @@ input[type=text],input[type=password]{background:#1e224e;color:var(--hi);border:
 
 <div class="card">
   <div class="row">
-    <span class="path" id="curPath">/sdcard</span>
+    <span class="path" id="curPath">/sdcard/c64</span>
     <button class="btn" id="upBtn" onclick="goUp()">[..] Up</button>
     <button class="btn" onclick="mkFolder()">New Folder</button>
   </div>
@@ -145,7 +145,8 @@ input[type=text],input[type=password]{background:#1e224e;color:var(--hi);border:
 </div>
 </div>
 <script>
-let curDir='/sdcard';
+const rootDir='/sdcard/c64';
+let curDir=rootDir;
 function msg(t,err){const e=document.getElementById('toast');e.style.color=err?'var(--warn)':'var(--acc)';e.textContent=t;}
 function fmtSize(n){if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';return (n/1048576).toFixed(2)+' MB';}
 function extTag(name,isDir){if(isDir)return ['DIR','dir'];const i=name.lastIndexOf('.');const e=i>0?name.slice(i+1).toUpperCase():'FILE';return [e,e==='CRT'?'crt':e==='T64'?'t64':''];}
@@ -158,7 +159,7 @@ async function loadDir(dir){
     if(!r.ok){msg(j.error||'Error reading directory',true);return;}
     curDir=j.dir;
     document.getElementById('curPath').textContent=curDir;
-    document.getElementById('upBtn').disabled=(curDir==='/sdcard');
+    document.getElementById('upBtn').disabled=(curDir===rootDir);
     const tb=document.getElementById('list');
     tb.textContent='';
     if(!j.entries.length){
@@ -188,7 +189,7 @@ async function loadDir(dir){
     }
   }catch(e){msg('Connection error: '+e,true);}
 }
-function goUp(){if(curDir==='/sdcard')return;const i=curDir.lastIndexOf('/');loadDir(i>0?curDir.slice(0,i):'/sdcard');}
+function goUp(){if(curDir===rootDir)return;const i=curDir.lastIndexOf('/');const p=i>0?curDir.slice(0,i):rootDir;loadDir(p.startsWith(rootDir)?p:rootDir);}
 async function mkFolder(){
   const n=prompt('New folder name:');if(!n||!n.trim())return;
   const r=await fetch('/api/mkdir?dir='+encodeURIComponent(curDir)+'&name='+encodeURIComponent(n.trim()),{method:'POST'});
@@ -263,7 +264,7 @@ async function clearWifi(){
 }
 (async()=>{
   const r=await fetch('/api/wifi');const j=await r.json();
-  loadDir(j.defaultDir||'/sdcard');
+  loadDir(j.defaultDir||rootDir);
 })();
 </script>
 </body>
@@ -436,7 +437,7 @@ struct JsonChunkWriter {
 };
 
 /* =========================================================================
- * NVS & /sdcard/wifi.txt Credentials
+ * NVS & /sdcard/c64/wifi.txt Credentials
  * ========================================================================= */
 static void load_sta_credentials(char * outSsid, size_t ssidCap, char * outPass, size_t passCap)
 {
@@ -456,8 +457,8 @@ static void load_sta_credentials(char * outSsid, size_t ssidCap, char * outPass,
         return;
     }
 
-    /* Optional fallback: two-line /sdcard/wifi.txt (line 1 = SSID, line 2 = password) */
-    FILE * f = fopen("/sdcard/wifi.txt", "r");
+    /* Optional fallback: two-line /sdcard/c64/wifi.txt (line 1 = SSID, line 2 = password) */
+    FILE * f = fopen("/sdcard/c64/wifi.txt", "r");
     if (!f) return;
     if (fgets(outSsid, (int)ssidCap, f)) {
         size_t n = strlen(outSsid);
@@ -528,7 +529,7 @@ static esp_err_t handle_api_list(httpd_req_t * req)
         snprintf(dirPath, sizeof(dirPath), "%s", s_defaultDir);
     }
     const size_t dlen = strlen(dirPath);
-    if (dlen > 7 && dirPath[dlen - 1] == '/') {
+    if (dlen > 11 && dirPath[dlen - 1] == '/') {
         dirPath[dlen - 1] = '\0';
     }
     if (!wifi_is_safe_sdcard_path(dirPath)) {
@@ -735,7 +736,7 @@ static esp_err_t handle_api_rename(httpd_req_t * req)
         !wifi_is_safe_sdcard_path(fromPath) || !wifi_is_safe_sdcard_path(toPath)) {
         return send_json_error(req, "400 Bad Request", "Invalid path");
     }
-    if (strcmp(fromPath, "/sdcard") == 0 || strcmp(toPath, "/sdcard") == 0) {
+    if (strcmp(fromPath, "/sdcard/c64") == 0 || strcmp(toPath, "/sdcard/c64") == 0) {
         return send_json_error(req, "400 Bad Request", "Cannot rename root");
     }
     if (rename(fromPath, toPath) != 0) {
@@ -752,7 +753,7 @@ static esp_err_t handle_api_delete(httpd_req_t * req)
 {
     char path[384];
     if (!get_query_param(req, "path", path, sizeof(path)) ||
-        !wifi_is_safe_sdcard_path(path) || strcmp(path, "/sdcard") == 0) {
+        !wifi_is_safe_sdcard_path(path) || strcmp(path, "/sdcard/c64") == 0) {
         return send_json_error(req, "400 Bad Request", "Invalid path");
     }
     struct stat st;
@@ -921,10 +922,11 @@ bool wifi_fileman_start(const char * defaultDir, bool forceAp)
     }
 
     ensure_status_mutex();
+    mkdir("/sdcard/c64", 0775);
     if (defaultDir && wifi_is_safe_sdcard_path(defaultDir)) {
         snprintf(s_defaultDir, sizeof(s_defaultDir), "%s", defaultDir);
     } else {
-        snprintf(s_defaultDir, sizeof(s_defaultDir), "/sdcard");
+        snprintf(s_defaultDir, sizeof(s_defaultDir), "/sdcard/c64");
     }
 
     if (!s_netifInitialized) {
