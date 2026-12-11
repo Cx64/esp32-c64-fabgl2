@@ -821,11 +821,17 @@ static bool start_http_server(void)
     }
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.core_id          = 0;
-    cfg.stack_size       = 8192;
+    cfg.stack_size       = 5120;
+    cfg.max_open_sockets = 4;
     cfg.max_uri_handlers = 12;
     cfg.lru_purge_enable = true;
 
-    if (httpd_start(&s_httpd, &cfg) != ESP_OK) {
+    const esp_err_t err = httpd_start(&s_httpd, &cfg);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "httpd_start failed: %s (int free=%u, largest=%u)",
+                 esp_err_to_name(err),
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
         s_httpd = nullptr;
         return false;
     }
@@ -951,6 +957,7 @@ bool wifi_fileman_start(const char * defaultDir, bool forceAp)
     }
 
     wifi_init_config_t initCfg = WIFI_INIT_CONFIG_DEFAULT();
+    initCfg.static_tx_buf_num  = 4; // Trim internal DRAM (~6.4 KB saved) so HTTPD starts alongside BLE
     initCfg.nvs_enable         = 0; // Keep credentials in our explicit "c64wifi" NVS namespace
     if (esp_wifi_init(&initCfg) != ESP_OK) {
         status_update(WIFI_FM_ERROR, "Error", "-", "-", "0.0.0.0", "esp_wifi_init failed (low RAM?)");

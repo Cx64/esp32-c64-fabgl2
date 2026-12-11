@@ -7,8 +7,8 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 - **Full C64 Emulation Core**: MOS 6510 CPU, VIC-II scanline renderer (5 selectable palettes: **Colodore**, **Pepto**, **VICE**, **Green CRT**, **Amber CRT**), CIA1/CIA2, PLA memory banking, **reSID** audio synthesis (`MOS6581` ↔ `MOS8580` switchable + Volume/Mute) at `22050 Hz` mono, and **Warp Mode** (`Left Alt + W`).
 - **Flicker-Free VGA Output**: Uses `fabgl::VGADirectController` with a `320x200` active viewport on `QVGA_320x240_60Hz` (`60 Hz`) by default, switchable to `VGA_320x200_75Hz` (`75 Hz`) inside **`F12` → Configuration** (with 8-second auto-revert safety, saved in NVS).
 - **Isolated Dual-Core Architecture**:
-  - **CPU1**: Dedicated 100% to `VGADirectController::ISRHandler` (`IRAM_ATTR`, 4 scanlines per callback). To prevent PSRAM cache stalls inside the VGA interrupt, completed scanlines are packed into a compact 31.25 KB 4-bit nibble index buffer in internal SRAM (`160 B/line`) and expanded on the fly via a precomputed RGB222 pair LUT—without allocating a full RGB222 framebuffer in internal DRAM.
-  - **CPU0**: Configured via `CONFIG_ESP_MAIN_TASK_AFFINITY_CPU0=y` to run C64 CPU/VIC/reSID emulation, PS/2 keyboard polling, MicroSD SPI transfers, and DAC DMA.
+  - **CPU1**: Dedicated to `VGADirectController::ISRHandler` (`IRAM_ATTR` Level-1 interrupt, 4 scanlines per callback) plus the lower-priority pure-compute **reSID** synthesis worker (`AudioPlaySystem` ping-pong buffer + lock-free SPSC command ring). To prevent PSRAM cache stalls inside the VGA interrupt, completed scanlines are packed into a compact 31.25 KB 4-bit nibble index buffer in internal SRAM (`160 B/line`) and expanded on the fly via a precomputed RGB222 pair LUT—without allocating a full RGB222 framebuffer in internal DRAM.
+  - **CPU0**: Configured via `CONFIG_ESP_MAIN_TASK_AFFINITY_CPU0=y` to run the C64 CPU/VIC/CIA/PLA core, PS/2 & BLE HID input, MicroSD SPI transfers, optional Wi-Fi Web File Manager, and DAC DMA—sustaining full `50.1 Hz` PAL even with simultaneous BLE keyboard and `133 Hz` BLE mouse input.
 - **PS/2 & C64 Wireless Mode (BLE HID) with Italian & US Layouts and Mouse Support**: Driven by `fabgl::PS2Controller` (`PS2Preset::KeyboardPort0_MousePort1`) either physically on the ULP FSM coprocessor (default) or wirelessly via **FabGL2 v2.0.0** `fabgl::BLEHIDHost` (Bluetooth LE HID keyboards & mice on Core 0, managed via **`F12` → Bluetooth (BLE)**). Defaults to **Italian (`IT`) layout** (switchable between `IT` and `US` in **`F12` → Configuration**, saved in NVS), with full C64 8×8 keyboard matrix mapping, Joystick Port 2 emulation, and selectable Port 1 Mouse emulation (**Commodore 1351** via `$D419`/`$D41A`, **Paddle**, **`JOY1`**, **`JOY2`**).
 - **Hierarchical `F12` OSD Hub, Cartridges & Virtual IEC Drive**: Pressing `F12` opens a clean 7-submenu hub (**SD Card Explorer**, **Save States**, **Screenshot** gallery & fullscreen BMP viewer, **Configuration**, **Wi-Fi File Manager**, **Bluetooth (BLE)**, and **System**). Browse `.prg` files, subdirectories, `.d64` (1541) / `.d81` (1581) disk images, `.t64` tape containers, and `.crt` cartridges inside `/sdcard/c64` on MicroSD (auto-created on mount, keeping all C64 files isolated from the card root). Selecting a `.prg`/tape entry triggers a cold reset and injects it into C64 RAM once `READY.` appears, queuing `RUN`. `.crt` cartridges (Generic 8/16 KB/Ultimax, Simons' BASIC, Ocean Type 1, C64GS, Dinamic, Magic Desk, and EasyFlash up to 1 MB) bank directly out of PSRAM with ejection via **System** / `[EJECT CRT]`. Multi-file disk/tape titles and disk saves are served via Virtual 1541/1581 IEC Device 8 & Kernal traps (`LOAD`, `SAVE`, `@0:` overwrite, `S0:` scratch, `OPEN`/`CHKIN`/`CHKOUT`/`CHRIN`/`CHROUT`/`CLOSE`, directory `"$"`, and `U1`/`U2`/`B-R`/`B-W` sector access) backed by a **PSRAM disk image cache** (~175 KB `.d64` / 800 KB `.d81` buffered on mount and synced back to MicroSD on writes).
 - **ESP-IDF v6 Continuous DAC Audio**: Mono output strictly on **`GPIO 25`** (`DAC_CHANNEL_MASK_CH0`, `DAC_DIGI_CLK_SRC_DEFAULT`) via `driver/dac_continuous.h` so it never conflicts with the VGA APLL or PS/2 Mouse `CLK` (`GPIO 26`).
@@ -41,7 +41,7 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 | **`Left Alt + F5`** | Quick Save Snapshot (Slot 1, `/sdcard/c64/saves/`) |
 | **`Left Alt + F9`** | Quick Load Snapshot (Slot 1, `/sdcard/c64/saves/`) |
 | **`Left Alt + W`** | Toggle Warp / Turbo Mode (uncapped speed) |
-| **`PrintScreen`** / **`Left Alt + F1`** | Save pixel-perfect 4-bit `.bmp` Screenshot (`/sdcard/c64/screenshots/`) |
+| **`PrintScreen`** / **`Left Alt + F1`** | Save pixel-perfect 4-bit `.bmp` Screenshot (`/sdcard/c64/screenshots/`, works in-game and on live OSD screens) |
 | **`F1` – `F8`** | C64 Function keys `F1` – `F8` |
 | **`Esc`** | `RUN/STOP` |
 | **`Tab`** | C64 `CTRL` key |
@@ -65,6 +65,7 @@ Press **`F12`** anytime to open the Main Menu hub (navigation uses uniform keys 
 | **`Enter`** | Open submenu / execute action / launch file / view screenshot fullscreen |
 | **`Backspace`** | Go up one directory or return to the previous menu |
 | **`Esc` / `F12`** | Return to Main Menu (`Esc` in submenus) or close OSD (`F12` anywhere / `Esc` in Main Menu) |
+| **`PrintScreen` / `Left Alt + F1`** | Capture the active OSD screen directly to `/sdcard/c64/screenshots/osd_<view>_XXXX.bmp` |
 
 **Main Menu Submenus:**
 1. **SD Card Explorer**: Browse `/sdcard/c64`, subdirectories, `.d64`/`.d81` disks, `.t64` tapes, `.prg` programs, and `.crt` cartridges.
@@ -186,6 +187,17 @@ The firmware version is tracked in [`version.txt`](version.txt), which ESP-IDF a
 - **[ESP-IDF](https://github.com/espressif/esp-idf)** by Espressif Systems
 
 This project is licensed under the **GNU General Public License v3.0** — see [`LICENSE`](LICENSE) for details.
+
+## Emulator Features & OSD Interface
+
+Press **`F12`** anytime during emulation to open the unified **Main Menu** hub and configure storage, save states, screenshots, video/audio/input options, Wi-Fi transfers, Bluetooth LE HID pairing, and system control—all rendered flicker-free on hardware (`800×600` nearest-neighbor captures from `/sdcard/c64/screenshots/`):
+
+| | |
+| :---: | :---: |
+| ![F12 OSD Main Menu Hub](images/osd_main_menu.png)<br>**Main Menu (`F12`)**: Central hub with active game/cartridge banner, 7 submenus, and live VGA/palette/SID/layout/joystick summary bar | ![SD Card Explorer](images/osd_sd_explorer.png)<br>**SD Card Explorer**: Hierarchical browser inside `/sdcard/c64` supporting `.prg`, `.crt`, `.d64` (1541), `.d81` (1581), and `.t64` containers |
+| ![Save States Manager](images/osd_save_states.png)<br>**Save States**: 4 per-game MicroSD snapshot slots (`/sdcard/c64/saves/`) with CRC32 validation, inline Load/Save/Delete, and `LAlt+F5`/`F9` hotkeys | ![Screenshot Gallery & Capture](images/osd_screenshots.png)<br>**Screenshot Gallery**: Capture 4-bit `.bmp` frames or open saved screenshots fullscreen with their original 16-color palette |
+| ![Configuration Menu](images/osd_configuration.png)<br>**Configuration**: Real-time Video Palette (5 presets), VGA Timing (`60Hz`/`75Hz` with 8s safety revert), `6581`/`8580` SID, Volume/Mute, Warp, `IT`/`US` map, Joystick & Mouse Port 1 (`1351`/`Paddle`/`JOY1`/`JOY2`) | ![Wi-Fi Web File Manager](images/osd_wifi_fileman.png)<br>**Wi-Fi File Manager**: On-demand Core-0 HTTP server (`Auto STA/AP`) to upload, download, rename, and organize `/sdcard/c64` from any browser with zero overhead when closed |
+| ![Bluetooth & PS/2 Input Settings](images/osd_bluetooth.png)<br>**Bluetooth (BLE) & Input**: Switch between wired PS/2 (ULP FSM) and NimBLE BLE HID keyboards/mice with reboot confirmation and bond management | ![System Control](images/osd_system.png)<br>**System Control**: Inspect active game/cartridge/firmware info and trigger C64 Cold Reset, CRT Eject, or ESP32 Reboot |
 
 ## Hardware & Screenshots Gallery
 

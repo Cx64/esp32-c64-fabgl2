@@ -33,6 +33,16 @@ bool screenshot_load_bmp4(const char * inPath,
                           uint16_t     expectedHeight,
                           uint8_t      outPaletteRGB888[16][3]);
 
+/* Rasterize an OSD character/color grid (attr = (bg << 4) | fg) using an 8x8 1-bpp
+ * MSB-first font (256 * 8 bytes) into a packed 4-bit nibble framebuffer (width = cols * 8,
+ * height = rows * 8, low nibble = left pixel, high nibble = right pixel). */
+bool screenshot_rasterize_osd_text(const uint8_t * osdChars,
+                                   const uint8_t * osdColors,
+                                   const uint8_t * font8x8,
+                                   uint16_t        cols,
+                                   uint16_t        rows,
+                                   uint8_t *       outPackedScanlines);
+
 #ifdef __cplusplus
 }
 #endif

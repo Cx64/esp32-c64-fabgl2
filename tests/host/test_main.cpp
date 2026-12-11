@@ -1649,6 +1649,44 @@ static bool test_screenshot_bmp4_load_roundtrip(void)
     unlink(pathB);
     unlink(badMagicPath);
     unlink(truncPath);
+
+    /* Rasterize 40x25 OSD text grid -> BMP4 save -> load round-trip */
+    uint8_t * osdChars  = static_cast<uint8_t *>(calloc(1, 40u * 25u));
+    uint8_t * osdColors = static_cast<uint8_t *>(calloc(1, 40u * 25u));
+    uint8_t * osdFont   = static_cast<uint8_t *>(calloc(1, 256u * 8u));
+    TEST_ASSERT(osdChars != nullptr && osdColors != nullptr && osdFont != nullptr);
+
+    memset(osdChars, ' ', 40u * 25u);
+    memset(osdColors, 0x6E, 40u * 25u); // bg=6 (blue), fg=14 (lt blue)
+    osdChars[0]  = 'A';
+    osdColors[0] = 0x0F; // bg=0, fg=15
+    osdFont[('A' << 3) + 0] = 0xAA; // 10101010 -> fg,bg alternating
+    osdFont[('A' << 3) + 1] = 0xF0; // 11110000 -> left 4 fg, right 4 bg
+
+    memset(srcFb, 0, 32000u);
+    memset(dstFb, 0xFF, 32000u);
+    TEST_ASSERT(screenshot_rasterize_osd_text(osdChars, osdColors, osdFont, 40, 25, srcFb));
+    /* Row 0, cell 0, x=0..7: 0xAA -> each nibble pair is fg(0xF) left, bg(0x0) right => 0x0F */
+    TEST_ASSERT_EQ(srcFb[0], 0x0F);
+    TEST_ASSERT_EQ(srcFb[1], 0x0F);
+    TEST_ASSERT_EQ(srcFb[2], 0x0F);
+    TEST_ASSERT_EQ(srcFb[3], 0x0F);
+    /* Row 1, cell 0, x=0..7: 0xF0 -> left 4 pixels fg(0xF), right 4 pixels bg(0x0) */
+    TEST_ASSERT_EQ(srcFb[160], 0xFF);
+    TEST_ASSERT_EQ(srcFb[161], 0xFF);
+    TEST_ASSERT_EQ(srcFb[162], 0x00);
+    TEST_ASSERT_EQ(srcFb[163], 0x00);
+
+    const char * osdPath = "/tmp/test_osd_snap.bmp";
+    unlink(osdPath);
+    TEST_ASSERT(screenshot_save_bmp4(osdPath, srcFb, 320, 200, C64_PAL_COLODORE));
+    TEST_ASSERT(screenshot_load_bmp4(osdPath, dstFb, 320, 200, nullptr));
+    TEST_ASSERT(memcmp(srcFb, dstFb, 32000u) == 0);
+    unlink(osdPath);
+    free(osdChars);
+    free(osdColors);
+    free(osdFont);
+
     free(srcFb);
     free(dstFb);
     return true;

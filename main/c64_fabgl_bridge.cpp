@@ -201,7 +201,7 @@ static bool          s_prevScreenshot     = false;
 static int           s_stateSlot          = 0;
 static bool          s_stateActionMode    = false;
 static int           s_stateActionIdx     = 0; // 0=Load, 1=Save, 2=Delete, 3=Back
-static volatile int  s_stateReqOp         = 0; // 0=none, 1=save, 2=load, 3=delete, 4=screenshot
+static volatile int  s_stateReqOp         = 0; // 0=none, 1=save, 2=load, 3=delete, 4=screenshot, 5=osd_screenshot
 static volatile int  s_stateReqSlot       = 1;
 static volatile bool s_stateReqCloseOsd   = false;
 static volatile bool s_stateUiDirty       = false;
@@ -1337,6 +1337,23 @@ static bool enter_screenshot_preview(int snapIdx)
     return true;
 }
 
+static const char * active_osd_view_label(void)
+{
+    switch (s_browserView) {
+    case VIEW_MAIN_MENU:  return "osd_menu";
+    case VIEW_SD_DIR:     return "osd_sd";
+    case VIEW_DISK:       return "osd_disk";
+    case VIEW_T64:        return "osd_t64";
+    case VIEW_STATES:     return "osd_states";
+    case VIEW_SCREENSHOT: return "osd_shot";
+    case VIEW_CONFIG:     return "osd_config";
+    case VIEW_WIFI:       return "osd_wifi";
+    case VIEW_BLUETOOTH:  return "osd_ble";
+    case VIEW_SYSTEM:     return "osd_sys";
+    default:              return "osd";
+    }
+}
+
 static constexpr int MAIN_MENU_COUNT = 7;
 
 static void render_main_menu_osd(void)
@@ -1406,18 +1423,21 @@ static void render_wifi_osd(const WifiFilemanStatus & st)
                     "UP/DN:Action   ENTER:Start/Stop",
                     "ESC/BS:Stop & Back  F12:Close");
 
-    const bool active = (st.state != WIFI_FM_OFF && st.state != WIFI_FM_ERROR);
-    const char * stateStr = active ? (st.modeStr[0] ? st.modeStr : "ACTIVE") : "OFF (Standby)";
-    osd_draw_kv_row(4, false, "State", stateStr, 3, active ? 13 : 15, 5);
+    const bool   isErr    = (st.state == WIFI_FM_ERROR);
+    const bool   active   = (st.state != WIFI_FM_OFF && !isErr);
+    const char * stateStr = isErr ? "ERROR"
+                                  : (active ? (st.modeStr[0] ? st.modeStr : "ACTIVE") : "OFF (Standby)");
+    osd_draw_kv_row(4, false, "State", stateStr, 3, isErr ? 10 : (active ? 13 : 15), 5);
     osd_draw_kv_row(5, false, "SSID", st.ssid[0] ? st.ssid : "-", 3, 1, 5);
     osd_draw_kv_row(6, false, "Pass", st.passHint[0] ? st.passHint : "-", 3, 15, 5);
+    const bool hasIp = (st.ipStr[0] != '\0' && strcmp(st.ipStr, "0.0.0.0") != 0 && strcmp(st.ipStr, "-") != 0);
     char urlBuf[41];
-    if (active && st.ipStr[0]) {
+    if (hasIp) {
         snprintf(urlBuf, sizeof(urlBuf), "http://%.28s", st.ipStr);
     } else {
         snprintf(urlBuf, sizeof(urlBuf), "-");
     }
-    osd_draw_kv_row(7, false, "URL", urlBuf, 3, active ? 7 : 15, 5);
+    osd_draw_kv_row(7, false, "URL", urlBuf, 3, hasIp ? 7 : 15, 5);
     osd_draw_kv_row(8, false, "Root", s_curDir, 3, 14, 5);
     osd_draw_kv_row(9, false, "Last", st.lastAction[0] ? st.lastAction : "-", 3, 7, 5);
 
@@ -2065,6 +2085,10 @@ static void handle_osd_input(fabgl::Keyboard * kb)
     if (s_browserView == VIEW_MAIN_MENU) {
         fabgl::VirtualKeyItem item;
         bool redrawMain = false;
+        if (s_stateUiDirty) {
+            s_stateUiDirty = false;
+            redrawMain     = true;
+        }
         if (s_useBleInput && fabgl::BLEHIDHost::connectedDevices() != s_lastBleConnCount) {
             redrawMain = true;
         }
@@ -2169,6 +2193,10 @@ static void handle_osd_input(fabgl::Keyboard * kb)
         WifiFilemanStatus st;
         wifi_fileman_get_status(&st);
         bool redrawWifi = (st.revision != s_wifiLastRev);
+        if (s_stateUiDirty) {
+            s_stateUiDirty = false;
+            redrawWifi     = true;
+        }
 
         fabgl::VirtualKeyItem item;
         while (kb->virtualKeyAvailable() > 0) {
@@ -2411,6 +2439,10 @@ static void handle_osd_input(fabgl::Keyboard * kb)
 
     if (s_browserView == VIEW_CONFIG) {
         bool redrawConfig = false;
+        if (s_stateUiDirty) {
+            s_stateUiDirty = false;
+            redrawConfig   = true;
+        }
         if (s_vgaConfirmActive) {
             const int64_t nowUs = esp_timer_get_time();
             if (nowUs >= s_vgaConfirmDeadlineUs) {
@@ -2564,6 +2596,10 @@ static void handle_osd_input(fabgl::Keyboard * kb)
 
     if (s_browserView == VIEW_BLUETOOTH) {
         bool redrawBt = false;
+        if (s_stateUiDirty) {
+            s_stateUiDirty = false;
+            redrawBt       = true;
+        }
         if (s_useBleInput && fabgl::BLEHIDHost::connectedDevices() != s_lastBleConnCount) {
             redrawBt = true;
         }
@@ -2627,6 +2663,10 @@ static void handle_osd_input(fabgl::Keyboard * kb)
 
     if (s_browserView == VIEW_SYSTEM) {
         bool redrawSys = false;
+        if (s_stateUiDirty) {
+            s_stateUiDirty = false;
+            redrawSys      = true;
+        }
         fabgl::VirtualKeyItem item;
         while (kb->virtualKeyAvailable() > 0) {
             if (!kb->getNextVirtualKey(&item, 0)) {
@@ -3235,6 +3275,16 @@ void c64_bridge_poll_input(void)
     }
     s_prevF12Down = f12Down;
 
+    /* PrintScreen / Left Alt + F1 -> Screenshot (emulator frame or active OSD screen) */
+    const bool lAltDown = kb->isVKDown(fabgl::VK_LALT);
+    const bool takeSnap = kb->isVKDown(fabgl::VK_PRINTSCREEN) || (lAltDown && kb->isVKDown(fabgl::VK_F1));
+    if (takeSnap && !s_prevScreenshot && s_stateReqOp == 0) {
+        s_prevScreenshot = true;
+        s_stateReqOp     = (s_osdVisible && !s_previewActive) ? 5 : 4;
+        return;
+    }
+    s_prevScreenshot = takeSnap;
+
     if (s_osdVisible) {
         handle_osd_input(kb);
         return;
@@ -3273,8 +3323,7 @@ void c64_bridge_poll_input(void)
     }
     s_prevCtrlAltDel = ctrlAltDel;
 
-    /* Left Alt + W -> Warp, Left Alt + F1 / PrintScreen -> Screenshot, Left Alt + F5/F9 -> Save/Load */
-    const bool lAltDown   = kb->isVKDown(fabgl::VK_LALT);
+    /* Left Alt + W -> Warp, Left Alt + F5/F9 -> Save/Load */
     const bool warpToggle = lAltDown && kb->isVKDown(fabgl::VK_w);
     if (warpToggle && !s_prevWarpToggle) {
         s_prevWarpToggle = true;
@@ -3283,13 +3332,6 @@ void c64_bridge_poll_input(void)
         return;
     }
     s_prevWarpToggle = warpToggle;
-    const bool takeSnap = kb->isVKDown(fabgl::VK_PRINTSCREEN) || (lAltDown && kb->isVKDown(fabgl::VK_F1));
-    if (takeSnap && !s_prevScreenshot && s_stateReqOp == 0) {
-        s_prevScreenshot = true;
-        s_stateReqOp     = 4;
-        return;
-    }
-    s_prevScreenshot = takeSnap;
     const bool quickSave = lAltDown && kb->isVKDown(fabgl::VK_F5);
     const bool quickLoad = lAltDown && kb->isVKDown(fabgl::VK_F9);
     if (quickSave && !s_prevQuickSave && s_stateReqOp == 0) {
@@ -3371,6 +3413,33 @@ void c64_bridge_service_state_ops(void)
             snprintf(s_statusMsg, sizeof(s_statusMsg), "Screenshot save failed!");
             ESP_LOGE(TAG, "Screenshot capture failed");
         }
+        s_stateUiDirty = true;
+        s_stateReqOp   = 0;
+        return;
+    }
+
+    if (op == 5) {
+        mkdir("/sdcard/c64/screenshots", 0775);
+        uint8_t * tmpPacked = static_cast<uint8_t *>(
+            heap_caps_malloc(C64_PACKED_STRIDE * C64_VGA_HEIGHT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!tmpPacked) {
+            tmpPacked = static_cast<uint8_t *>(malloc(C64_PACKED_STRIDE * C64_VGA_HEIGHT));
+        }
+        char snapPath[256];
+        if (tmpPacked &&
+            screenshot_rasterize_osd_text(s_osdChars, s_osdColors, s_osdFont,
+                                          OSD_COLS, OSD_ROWS, tmpPacked) &&
+            screenshot_build_next_path("/sdcard/c64/screenshots", active_osd_view_label(),
+                                       snapPath, sizeof(snapPath)) &&
+            screenshot_save_bmp4(snapPath, tmpPacked, C64_VGA_WIDTH, C64_VGA_HEIGHT, s_videoPalette)) {
+            const char * base = strrchr(snapPath, '/');
+            snprintf(s_statusMsg, sizeof(s_statusMsg), "Saved: %.32s", base ? (base + 1) : snapPath);
+            ESP_LOGI(TAG, "OSD screenshot saved: %s", snapPath);
+        } else {
+            snprintf(s_statusMsg, sizeof(s_statusMsg), "OSD screenshot failed!");
+            ESP_LOGE(TAG, "OSD screenshot capture failed");
+        }
+        free(tmpPacked);
         s_stateUiDirty = true;
         s_stateReqOp   = 0;
         return;

@@ -291,4 +291,47 @@ bool screenshot_load_bmp4(const char * inPath,
     return ok;
 }
 
+bool screenshot_rasterize_osd_text(const uint8_t * osdChars,
+                                   const uint8_t * osdColors,
+                                   const uint8_t * font8x8,
+                                   uint16_t        cols,
+                                   uint16_t        rows,
+                                   uint8_t *       outPackedScanlines)
+{
+    if (!osdChars || !osdColors || !font8x8 || !outPackedScanlines) {
+        return false;
+    }
+    if (cols == 0 || cols > 80u || rows == 0 || rows > 60u) {
+        return false;
+    }
+
+    const size_t packedStride = static_cast<size_t>(cols) * 4u;
+    for (uint16_t row = 0; row < rows; ++row) {
+        for (uint16_t col = 0; col < cols; ++col) {
+            const size_t  cell = static_cast<size_t>(row) * cols + col;
+            const uint8_t ch   = osdChars[cell];
+            const uint8_t attr = osdColors[cell];
+            const uint8_t fg   = attr & 0x0Fu;
+            const uint8_t bg   = static_cast<uint8_t>((attr >> 4) & 0x0Fu);
+            const uint8_t * glyph = &font8x8[static_cast<size_t>(ch) << 3];
+
+            for (uint16_t gy = 0; gy < 8u; ++gy) {
+                const uint8_t bits = glyph[gy];
+                uint8_t * dst = outPackedScanlines +
+                                (static_cast<size_t>(row) * 8u + gy) * packedStride +
+                                static_cast<size_t>(col) * 4u;
+                dst[0] = static_cast<uint8_t>(((bits & 0x80u) ? fg : bg) |
+                                              (((bits & 0x40u) ? fg : bg) << 4));
+                dst[1] = static_cast<uint8_t>(((bits & 0x20u) ? fg : bg) |
+                                              (((bits & 0x10u) ? fg : bg) << 4));
+                dst[2] = static_cast<uint8_t>(((bits & 0x08u) ? fg : bg) |
+                                              (((bits & 0x04u) ? fg : bg) << 4));
+                dst[3] = static_cast<uint8_t>(((bits & 0x02u) ? fg : bg) |
+                                              (((bits & 0x01u) ? fg : bg) << 4));
+            }
+        }
+    }
+    return true;
+}
+
 } // extern "C"
