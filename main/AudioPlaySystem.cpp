@@ -6,10 +6,15 @@ extern "C" {
 #include <stdint.h>
 #include <string.h>
 #include "esp_timer.h"
+#ifdef ESP_PLATFORM
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#endif
 #include "AudioPlaySystem.h"
 #include "c64_fabgl_bridge.h"
 
-static int16_t s_mixBuffer[DEFAULT_SAMPLESIZE];
+static int16_t s_mixBuffer[2][DEFAULT_SAMPLESIZE];
 
 static const short square[64] = {
      32767, 32767, 32767, 32767, 32767, 32767, 32767, 32767,
@@ -94,9 +99,43 @@ static void snd_Mixer16(int16_t * stream, int len)
 #endif
 }
 
+#ifdef ESP_PLATFORM
+static TaskHandle_t      s_sidWorkerTask = nullptr;
+static SemaphoreHandle_t s_sidDoneSem    = nullptr;
+static volatile int      s_synthBufIdx   = 1;
+static int               s_playBufIdx    = 0;
+
+/* Core 1 pure-compute SID synthesis worker (runs below VGA Level-1 ISR) */
+static void sid_synth_worker_task(void * arg)
+{
+    (void)arg;
+    while (true) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        const int idx = s_synthBufIdx;
+        const int64_t t0 = esp_timer_get_time();
+        snd_Mixer16(s_mixBuffer[idx], DEFAULT_SAMPLESIZE);
+        const int64_t t1 = esp_timer_get_time();
+        c64_bridge_record_sid_us((uint32_t)(t1 - t0));
+        xSemaphoreGive(s_sidDoneSem);
+    }
+}
+#endif
+
 void AudioPlaySystem::begin(void)
 {
     c64_bridge_audio_init(DEFAULT_SAMPLERATE);
+#ifdef ESP_PLATFORM
+    if (!s_sidWorkerTask) {
+        memset(s_mixBuffer, 0, sizeof(s_mixBuffer));
+        s_sidDoneSem = xSemaphoreCreateBinary();
+        if (s_sidDoneSem) {
+            xSemaphoreGive(s_sidDoneSem);
+            if (xTaskCreatePinnedToCore(sid_synth_worker_task, "c64_sid_c1", 3072, nullptr, 2, &s_sidWorkerTask, 1) != pdPASS) {
+                s_sidWorkerTask = nullptr;
+            }
+        }
+    }
+#endif
 }
 
 void AudioPlaySystem::start(void)
@@ -146,11 +185,23 @@ void AudioPlaySystem::step(void)
         c64_bridge_audio_silence(DEFAULT_SAMPLESIZE);
         return;
     }
+#ifdef ESP_PLATFORM
+    if (s_sidWorkerTask && s_sidDoneSem) {
+        xSemaphoreTake(s_sidDoneSem, portMAX_DELAY);
+        const int playIdx  = s_playBufIdx;
+        const int synthIdx = playIdx ^ 1;
+        s_synthBufIdx      = synthIdx;
+        s_playBufIdx       = synthIdx;
+        xTaskNotifyGive(s_sidWorkerTask);
+        c64_bridge_audio_submit_s16(s_mixBuffer[playIdx], DEFAULT_SAMPLESIZE);
+        return;
+    }
+#endif
     const int64_t t0 = esp_timer_get_time();
-    snd_Mixer16(s_mixBuffer, DEFAULT_SAMPLESIZE);
+    snd_Mixer16(s_mixBuffer[0], DEFAULT_SAMPLESIZE);
     const int64_t t1 = esp_timer_get_time();
     c64_bridge_record_sid_us((uint32_t)(t1 - t0));
-    c64_bridge_audio_submit_s16(s_mixBuffer, DEFAULT_SAMPLESIZE);
+    c64_bridge_audio_submit_s16(s_mixBuffer[0], DEFAULT_SAMPLESIZE);
 }
 
 #endif

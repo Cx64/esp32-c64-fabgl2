@@ -5,14 +5,14 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 ## Features
 
 - **Full C64 Emulation Core**: MOS 6510 CPU, VIC-II scanline renderer (5 selectable palettes: **Colodore**, **Pepto**, **VICE**, **Green CRT**, **Amber CRT**), CIA1/CIA2, PLA memory banking, **reSID** audio synthesis (`MOS6581` ↔ `MOS8580` switchable + Volume/Mute) at `22050 Hz` mono, and **Warp Mode** (`Left Alt + W`).
-- **Flicker-Free VGA Output**: Uses `fabgl::VGADirectController` with a `320x200` active viewport on `QVGA_320x240_60Hz` (`60 Hz`) by default, switchable to `VGA_320x200_75Hz` (`75 Hz`) via `F10` in the OSD menu (saved in NVS).
+- **Flicker-Free VGA Output**: Uses `fabgl::VGADirectController` with a `320x200` active viewport on `QVGA_320x240_60Hz` (`60 Hz`) by default, switchable to `VGA_320x200_75Hz` (`75 Hz`) inside **`F12` → Configuration** (with 8-second auto-revert safety, saved in NVS).
 - **Isolated Dual-Core Architecture**:
   - **CPU1**: Dedicated 100% to `VGADirectController::ISRHandler` (`IRAM_ATTR`, 4 scanlines per callback). To prevent PSRAM cache stalls inside the VGA interrupt, completed scanlines are packed into a compact 31.25 KB 4-bit nibble index buffer in internal SRAM (`160 B/line`) and expanded on the fly via a precomputed RGB222 pair LUT—without allocating a full RGB222 framebuffer in internal DRAM.
   - **CPU0**: Configured via `CONFIG_ESP_MAIN_TASK_AFFINITY_CPU0=y` to run C64 CPU/VIC/reSID emulation, PS/2 keyboard polling, MicroSD SPI transfers, and DAC DMA.
-- **PS/2 & C64 Wireless Mode (BLE HID) with Italian & US Layouts and Mouse Support**: Driven by `fabgl::PS2Controller` (`PS2Preset::KeyboardPort0_MousePort1`) either physically on the ULP FSM coprocessor (default) or wirelessly via **FabGL2 v2.0.0** `fabgl::BLEHIDHost` (Bluetooth LE HID keyboards & mice on Core 0, toggled with **`F4`** in the `F12` OSD). Defaults to **Italian (`IT`) layout** (switchable between `IT` and `US` with `F9` or `F2` Settings, saved in NVS), with full C64 8×8 keyboard matrix mapping, Joystick Port 2 emulation, and selectable Port 1 Mouse emulation (**Commodore 1351** via `$D419`/`$D41A`, **Paddle**, **`JOY1`**, **`JOY2`**) via **`F2`** Settings.
-- **OSD File Browser (`F12`), Cartridges & Virtual IEC Drive**: Browse `.prg` files, subdirectories, `.d64` (1541) / `.d81` (1581) disk images, `.t64` tape containers, and `.crt` cartridges inside `/sdcard/c64` on MicroSD (auto-created on mount, keeping all C64 files isolated from the card root). Selecting a `.prg`/tape entry triggers a cold reset and injects it into C64 RAM once `READY.` appears, queuing `RUN`. `.crt` cartridges (Generic 8/16 KB/Ultimax, Simons' BASIC, Ocean Type 1, C64GS, Dinamic, Magic Desk, and EasyFlash up to 1 MB) bank directly out of PSRAM with `F7` / `[EJECT CRT]` ejection. Multi-file disk/tape titles and disk saves are served via Virtual 1541/1581 IEC Device 8 & Kernal traps (`LOAD`, `SAVE`, `@0:` overwrite, `S0:` scratch, `OPEN`/`CHKIN`/`CHKOUT`/`CHRIN`/`CHROUT`/`CLOSE`, directory `"$"`, and `U1`/`U2`/`B-R`/`B-W` sector access) backed by a **PSRAM disk image cache** (~175 KB `.d64` / 800 KB `.d81` buffered on mount and synced back to MicroSD on writes).
+- **PS/2 & C64 Wireless Mode (BLE HID) with Italian & US Layouts and Mouse Support**: Driven by `fabgl::PS2Controller` (`PS2Preset::KeyboardPort0_MousePort1`) either physically on the ULP FSM coprocessor (default) or wirelessly via **FabGL2 v2.0.0** `fabgl::BLEHIDHost` (Bluetooth LE HID keyboards & mice on Core 0, managed via **`F12` → Bluetooth (BLE)**). Defaults to **Italian (`IT`) layout** (switchable between `IT` and `US` in **`F12` → Configuration**, saved in NVS), with full C64 8×8 keyboard matrix mapping, Joystick Port 2 emulation, and selectable Port 1 Mouse emulation (**Commodore 1351** via `$D419`/`$D41A`, **Paddle**, **`JOY1`**, **`JOY2`**).
+- **Hierarchical `F12` OSD Hub, Cartridges & Virtual IEC Drive**: Pressing `F12` opens a clean 7-submenu hub (**SD Card Explorer**, **Save States**, **Screenshot** gallery & fullscreen BMP viewer, **Configuration**, **Wi-Fi File Manager**, **Bluetooth (BLE)**, and **System**). Browse `.prg` files, subdirectories, `.d64` (1541) / `.d81` (1581) disk images, `.t64` tape containers, and `.crt` cartridges inside `/sdcard/c64` on MicroSD (auto-created on mount, keeping all C64 files isolated from the card root). Selecting a `.prg`/tape entry triggers a cold reset and injects it into C64 RAM once `READY.` appears, queuing `RUN`. `.crt` cartridges (Generic 8/16 KB/Ultimax, Simons' BASIC, Ocean Type 1, C64GS, Dinamic, Magic Desk, and EasyFlash up to 1 MB) bank directly out of PSRAM with ejection via **System** / `[EJECT CRT]`. Multi-file disk/tape titles and disk saves are served via Virtual 1541/1581 IEC Device 8 & Kernal traps (`LOAD`, `SAVE`, `@0:` overwrite, `S0:` scratch, `OPEN`/`CHKIN`/`CHKOUT`/`CHRIN`/`CHROUT`/`CLOSE`, directory `"$"`, and `U1`/`U2`/`B-R`/`B-W` sector access) backed by a **PSRAM disk image cache** (~175 KB `.d64` / 800 KB `.d81` buffered on mount and synced back to MicroSD on writes).
 - **ESP-IDF v6 Continuous DAC Audio**: Mono output strictly on **`GPIO 25`** (`DAC_CHANNEL_MASK_CH0`, `DAC_DIGI_CLK_SRC_DEFAULT`) via `driver/dac_continuous.h` so it never conflicts with the VGA APLL or PS/2 Mouse `CLK` (`GPIO 26`).
-- **On-Demand Wi-Fi Web File Manager (`F6` in OSD)**: Start a lightweight Core-0 HTTP file server right from the `F12` menu to upload (drag & drop), download, rename, create folders, and delete files under `/sdcard/c64` (including its subdirectories) from any PC or phone browser—without removing the SD card from the enclosure. Connects to your home Wi-Fi (configured in the Web UI or `/sdcard/c64/wifi.txt`) or falls back automatically to SoftAP (`C64-VGA32` / `commodore64` at `http://192.168.4.1`), and shuts down completely on exit (`0%` overhead during emulation).
+- **On-Demand Wi-Fi Web File Manager (`F12` → Wi-Fi File Mgr)**: Start a lightweight Core-0 HTTP file server right from the `F12` menu to upload (drag & drop), download, rename, create folders, and delete files under `/sdcard/c64` (including its subdirectories) from any PC or phone browser—without removing the SD card from the enclosure. Connects to your home Wi-Fi (configured in the Web UI or `/sdcard/c64/wifi.txt`) or falls back automatically to SoftAP (`C64-VGA32` / `commodore64` at `http://192.168.4.1`), and shuts down completely on exit (`0%` overhead during emulation).
 - **ESP32 Rev `v1.0` Compatibility**: Built with `CONFIG_SPIRAM=y`, `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y`, and `CONFIG_SPIRAM_CACHE_WORKAROUND=y` for reliable PSRAM access on the `ESP32-PICO-D4`.
 
 ## Hardware & Pinout (LilyGO TTGO VGA32)
@@ -54,30 +54,26 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 
 > **Italian Layout Note**: `AltGr` (`Right Alt`) is kept free for Italian third-level characters (`AltGr + ò` → `@`, `AltGr + è` → `[`, `AltGr + +` → `]`, `AltGr + à` → `#`, `AltGr + 5` → `~`), with direct fallbacks on accented keys (`ò` → `@`, `è` → `[`, `é` → `]`, `à` → `#`, `ù` → `£`, `ì` → `^`).
 
-### OSD File Browser (`F12`)
+### OSD Menu & Submenus (`F12`)
+
+Press **`F12`** anytime to open the Main Menu hub (navigation uses uniform keys across all screens; `F1`–`F11` shortcuts are disabled inside the OSD):
 
 | Key | Action |
 | :--- | :--- |
-| **`Up` / `Down`** | Move selection up / down |
-| **`Left` / `Right` / `PgUp` / `PgDn`** | Jump 10 items |
-| **`Enter`** | Open folder or `.d64`/`.d81`/`.t64` image / mount `.crt` / load and run `.prg` |
-| **`Backspace`** | Go back to parent folder / exit `.d64`/`.d81`/`.t64` view |
-| **`F1`** | Capture clean pixel-perfect `.bmp` Screenshot to `/sdcard/c64/screenshots/` |
-| **`F2`** | Open **Settings** menu (`Palette`, `SID 6581/8580`, `Volume/Mute`, `Warp`, `Mouse Port 1`, `PS/2↔BLE`, `Kbd`, `VGA`, `Joy`, `Perf`) |
-| **`F3`** | Open **Save States** manager (4 per-game MicroSD slots: Save/Load/Delete) |
-| **`F4`** | Toggle Input Mode (**`PS/2`** ↔ **`BLE`** Wireless, persisted in NVS, reboots) |
-| **`F5`** | Forget bonded BLE devices (`Unpair`) in BLE mode / Force SoftAP inside Wi-Fi view |
-| **`F6`** | Open / stop On-Demand Wi-Fi Web File Manager (`F5` forces SoftAP) |
-| **`F7`** | Eject active `.crt` cartridge and cold-reset to BASIC |
-| **`F8`** | Toggle 5-second serial `Perf:` telemetry (`OFF` ↔ `ON`, persisted in NVS) |
-| **`F9`** | Toggle keyboard layout (`IT` ↔ `US`, persisted in NVS) |
-| **`F10`** | Toggle VGA timing (`60Hz` ↔ `75Hz`, persisted in NVS) |
-| **`F11`** | Swap Joystick Port 1 / Port 2 |
-| **`Left Alt + F5`** | Quick Save Snapshot (Slot 1, `/sdcard/c64/saves/`) |
-| **`Left Alt + F9`** | Quick Load Snapshot (Slot 1, `/sdcard/c64/saves/`) |
-| **`Left Alt + W`** | Toggle Warp / Turbo Mode (uncapped speed) |
-| **`PrintScreen`** / **`Left Alt + F1`** | Save pixel-perfect 4-bit `.bmp` Screenshot (`/sdcard/c64/screenshots/`) |
-| **`Esc` / `F12`** | Close OSD |
+| **`Up` / `Down`** | Move cursor |
+| **`Left` / `Right`** | Change option value / jump 10 items in Explorer / switch action or preview image |
+| **`Enter`** | Open submenu / execute action / launch file / view screenshot fullscreen |
+| **`Backspace`** | Go up one directory or return to the previous menu |
+| **`Esc` / `F12`** | Return to Main Menu (`Esc` in submenus) or close OSD (`F12` anywhere / `Esc` in Main Menu) |
+
+**Main Menu Submenus:**
+1. **SD Card Explorer**: Browse `/sdcard/c64`, subdirectories, `.d64`/`.d81` disks, `.t64` tapes, `.prg` programs, and `.crt` cartridges.
+2. **Save States**: Manage 4 per-game MicroSD slots (`/sdcard/c64/saves/`) with inline **`[LOAD]`**, **`[SAVE]`**, **`[DELETE]`**, and **`[BACK]`** actions.
+3. **Screenshot**: Capture clean 4-bit `.bmp` screenshots (`/sdcard/c64/screenshots/`) and browse/view saved `.bmp` files fullscreen with `Left`/`Right` cycling.
+4. **Configuration**: Configure `Video Palette`, `VGA Timing` (8-second auto-revert confirmation), `SID Model` (`MOS6581`/`MOS8580`), `Audio Volume`/`Mute`, `Warp Mode`, `Keyboard Map` (`IT`/`US`), `Joystick Port`, `Mouse Port 1`, and `Serial Perf`.
+5. **Wi-Fi File Mgr**: Start/stop the HTTP Web File Manager or launch in SoftAP mode (auto-stops on exit).
+6. **Bluetooth (BLE)**: Switch between **PS/2** and **BLE Wireless** (with reboot confirmation) and unpair bonded BLE devices.
+7. **System**: Trigger **Cold Reset C64**, **Eject Cartridge**, or **Reboot ESP32** (with confirmation).
 
 ## MicroSD Card Setup
 

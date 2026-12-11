@@ -636,6 +636,25 @@ static bool test_resid_audio_generation(void)
     }
 
     TEST_ASSERT((maxS - minS) > 100);
+
+    /* Overflow SPSC command ring (>512 writes) and verify clean resync recovery */
+    for (int i = 0; i < 600; ++i) {
+        playSID.setreg(0x00, i & 0xFF);
+        playSID.setreg(0x01, 0x18);
+    }
+    minS = 32767;
+    maxS = -32768;
+    for (int iter = 0; iter < 4; ++iter) {
+        memset(buf, 0, sizeof(buf));
+        SND_Process(buf, 443);
+        for (int i = 0; i < 443; ++i) {
+            if (buf[i] < minS) minS = buf[i];
+            if (buf[i] > maxS) maxS = buf[i];
+        }
+    }
+    TEST_ASSERT((maxS - minS) > 100);
+    (void)playSID.getreg(0x1B);
+    (void)playSID.getreg(0x1C);
     return true;
 }
 
@@ -1564,6 +1583,77 @@ static bool test_screenshot_bmp4_pixel_perfect(void)
     return true;
 }
 
+/* =========================================================================
+ * Test 17: 4-bit BMP screenshot loader round-trip & negative validation
+ * ========================================================================= */
+static bool test_screenshot_bmp4_load_roundtrip(void)
+{
+    uint8_t * srcFb = static_cast<uint8_t *>(calloc(1, 32000u));
+    uint8_t * dstFb = static_cast<uint8_t *>(calloc(1, 32000u));
+    TEST_ASSERT(srcFb != nullptr && dstFb != nullptr);
+
+    for (int y = 0; y < 200; ++y) {
+        for (int j = 0; j < 160; ++j) {
+            const uint8_t pxL = static_cast<uint8_t>((y * 3 + j) & 0x0Fu);
+            const uint8_t pxR = static_cast<uint8_t>((y * 5 + j + 7) & 0x0Fu);
+            srcFb[y * 160 + j] = static_cast<uint8_t>(pxL | (pxR << 4));
+        }
+    }
+
+    const uint8_t pals[2] = { C64_PAL_COLODORE, C64_PAL_AMBER };
+    const char * pathA = "/tmp/test_roundtrip_col.bmp";
+    const char * pathB = "/tmp/test_roundtrip_amb.bmp";
+    const char * paths[2] = { pathA, pathB };
+
+    for (int k = 0; k < 2; ++k) {
+        unlink(paths[k]);
+        TEST_ASSERT(screenshot_save_bmp4(paths[k], srcFb, 320, 200, pals[k]));
+        memset(dstFb, 0xFF, 32000u);
+        uint8_t loadedPal[16][3] = {};
+        TEST_ASSERT(screenshot_load_bmp4(paths[k], dstFb, 320, 200, loadedPal));
+        TEST_ASSERT(memcmp(srcFb, dstFb, 32000u) == 0);
+        for (uint8_t c = 0; c < 16u; ++c) {
+            uint8_t r8 = 0, g8 = 0, b8 = 0;
+            c64_palette_get_rgb888(pals[k], c, &r8, &g8, &b8);
+            TEST_ASSERT_EQ(loadedPal[c][0], r8);
+            TEST_ASSERT_EQ(loadedPal[c][1], g8);
+            TEST_ASSERT_EQ(loadedPal[c][2], b8);
+        }
+    }
+
+    /* Negative cases */
+    TEST_ASSERT(!screenshot_load_bmp4("/tmp/nonexistent_bmp4_test.bmp", dstFb, 320, 200, nullptr));
+    TEST_ASSERT(!screenshot_load_bmp4(pathA, dstFb, 320, 240, nullptr)); // wrong height
+
+    const char * badMagicPath = "/tmp/test_bad_magic.bmp";
+    FILE * bf = fopen(badMagicPath, "wb");
+    TEST_ASSERT(bf != nullptr);
+    uint8_t junk[128] = {};
+    fwrite(junk, 1, sizeof(junk), bf);
+    fclose(bf);
+    TEST_ASSERT(!screenshot_load_bmp4(badMagicPath, dstFb, 320, 200, nullptr));
+
+    const char * truncPath = "/tmp/test_trunc.bmp";
+    FILE * rf = fopen(pathA, "rb");
+    TEST_ASSERT(rf != nullptr);
+    uint8_t partial[1024] = {};
+    TEST_ASSERT(fread(partial, 1, sizeof(partial), rf) == sizeof(partial));
+    fclose(rf);
+    FILE * tf = fopen(truncPath, "wb");
+    TEST_ASSERT(tf != nullptr);
+    fwrite(partial, 1, sizeof(partial), tf);
+    fclose(tf);
+    TEST_ASSERT(!screenshot_load_bmp4(truncPath, dstFb, 320, 200, nullptr));
+
+    unlink(pathA);
+    unlink(pathB);
+    unlink(badMagicPath);
+    unlink(truncPath);
+    free(srcFb);
+    free(dstFb);
+    return true;
+}
+
 struct TestCase {
     const char * name;
     bool (*fn)(void);
@@ -1588,6 +1678,7 @@ int main(void)
         { "mouse_1351_paddle_and_joystick_emu", test_mouse_1351_paddle_and_joystick_emu },
         { "palettes_sid_model_volume_and_warp", test_palettes_sid_model_volume_and_warp },
         { "screenshot_bmp4_pixel_perfect",      test_screenshot_bmp4_pixel_perfect },
+        { "screenshot_bmp4_load_roundtrip",     test_screenshot_bmp4_load_roundtrip },
     };
 
     const int total = (int)(sizeof(tests) / sizeof(tests[0]));

@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and firmware versioning is tracked in [`version.txt`](version.txt).
 
+## [0.16] - 2026-12-11
+
+### Added
+- **Structured `F12` OSD Main Menu Hub & Screenshot Gallery Viewer** ([`main/c64_fabgl_bridge.cpp`](main/c64_fabgl_bridge.cpp), [`main/screenshot.h`](main/screenshot.h), [`main/screenshot.cpp`](main/screenshot.cpp)):
+  - Reorganized the `F12` OSD into a clean 7-entry Main Menu (**SD Card Explorer**, **Save States**, **Screenshot**, **Configuration**, **Wi-Fi File Mgr**, **Bluetooth (BLE)**, and **System**) with uniform 5-key navigation (`Up`/`Down`/`Left`/`Right`/`Enter`/`Esc`/`Backspace`) across every view.
+  - Added `screenshot_load_bmp4()` and an interactive **Screenshot Gallery & Fullscreen Viewer** under the `Screenshot` submenu (`/sdcard/c64/screenshots/`): capture new `.bmp` snapshots or open any saved `.bmp` fullscreen with its original 16-color palette (`Left`/`Right` cycles images, `Esc`/`Enter`/`Backspace` restores the live frame without PSRAM leaks).
+  - Added an **8-second auto-revert confirmation** when switching `VGA Timing` (`60Hz` ↔ `75Hz`) inside `Configuration` to prevent permanent black screens on HDMI adapters.
+  - Added inline `[LOAD]` / `[SAVE]` / `[DELETE]` / `[BACK]` action selection in **Save States**, explicit confirmation prompts before reboots in **Bluetooth (BLE)** and **System**, and unified high-contrast black header/footer chrome with distinct label/value colors across all OSD screens.
+
+### Changed
+- Offloaded `reSID` audio synthesis to Core 1 via a lock-free SPSC register command ring in [`main/reSID/reSID.h`](main/reSID/reSID.h) / [`main/reSID/reSID.cpp`](main/reSID/reSID.cpp) and a ping-pong double buffer in [`main/AudioPlaySystem.cpp`](main/AudioPlaySystem.cpp), freeing ~2.5–3.0 ms/frame on Core 0 without preempting Core 1's Level-1 VGA scanline ISR.
+- Moved NimBLE host allocations to internal DRAM (`CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_INTERNAL=y` in [`sdkconfig.defaults`](sdkconfig.defaults) and [`tools/check_build.py`](tools/check_build.py)), optimized [`main/vic.cpp`](main/vic.cpp) (`__builtin_clz` / Xtensa `NSAU` sprite skip + branchless 32-bit pixel emission) and [`main/c64_fabgl_bridge.cpp`](main/c64_fabgl_bridge.cpp) (`32-bit` SRAM line packing), and clamped `c64_bridge_pace_frame()` catch-up debt to `60 ms` (~3 PAL frames).
+- Removed legacy `F1`–`F11` direct shortcuts inside the OSD in favor of the menu/submenu structure, while keeping all in-game emulation hotkeys (`F11`, `PageUp`, `Ctrl+Alt+Del`, `Left Alt + W`, `PrintScreen` / `Left Alt + F1`, `Left Alt + F5`/`F9`).
+- Expanded Level 1 host unit tests (`17/17` passing with ASan/UBSan in [`tests/host/test_main.cpp`](tests/host/test_main.cpp)) with `test_screenshot_bmp4_load_roundtrip`.
+- Updated [`README.md`](README.md) for the `v0.16` OSD navigation.
+
 ## [0.15] - 2026-12-09
 
 ### Changed

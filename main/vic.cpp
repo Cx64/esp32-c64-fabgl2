@@ -107,22 +107,40 @@ static inline __attribute__((always_inline)) void vic_end_line(const bool isBadl
   }
 }
 
+static const uint32_t DRAM_ATTR kNibbleMask[16] = {
+  0x00000000u, 0xFF000000u, 0x00FF0000u, 0xFFFF0000u,
+  0x0000FF00u, 0xFF00FF00u, 0x00FFFF00u, 0xFFFFFF00u,
+  0x000000FFu, 0xFF0000FFu, 0x00FF00FFu, 0xFFFF00FFu,
+  0x0000FFFFu, 0xFF00FFFFu, 0x00FFFFFFu, 0xFFFFFFFFu,
+};
+
 static inline __attribute__((always_inline)) bool vic_spl_span_empty(
     const uint16_t * spl, const uint16_t * splMin, const uint16_t * splMax) {
-  return (spl + 8 <= splMin) || (spl >= splMax) ||
-         ((spl[0] | spl[1] | spl[2] | spl[3] | spl[4] | spl[5] | spl[6] | spl[7]) == 0);
+  if ((spl + 8 <= splMin) || (spl >= splMax)) {
+    return true;
+  }
+  if ((reinterpret_cast<uintptr_t>(spl) & 3u) == 0) {
+    const uint32_t * s32 = reinterpret_cast<const uint32_t *>(spl);
+    return (s32[0] | s32[1] | s32[2] | s32[3]) == 0;
+  }
+  return ((spl[0] | spl[1] | spl[2] | spl[3] | spl[4] | spl[5] | spl[6] | spl[7]) == 0);
 }
 
 static inline __attribute__((always_inline)) void emit_8px_1bpp(
     tpixel * &p, const uint8_t chr, const uint8_t fg, const uint8_t bg) {
-  *p++ = (chr & 0x80u) ? fg : bg;
-  *p++ = (chr & 0x40u) ? fg : bg;
-  *p++ = (chr & 0x20u) ? fg : bg;
-  *p++ = (chr & 0x10u) ? fg : bg;
-  *p++ = (chr & 0x08u) ? fg : bg;
-  *p++ = (chr & 0x04u) ? fg : bg;
-  *p++ = (chr & 0x02u) ? fg : bg;
-  *p++ = (chr & 0x01u) ? fg : bg;
+  const uint32_t bg32  = (uint32_t)bg * 0x01010101u;
+  const uint32_t xor32 = (uint32_t)(fg ^ bg) * 0x01010101u;
+  const uint32_t w0    = bg32 ^ (xor32 & kNibbleMask[chr >> 4]);
+  const uint32_t w1    = bg32 ^ (xor32 & kNibbleMask[chr & 0x0Fu]);
+  if ((reinterpret_cast<uintptr_t>(p) & 3u) == 0) {
+    uint32_t * d32 = reinterpret_cast<uint32_t *>(p);
+    d32[0] = w0;
+    d32[1] = w1;
+  } else {
+    memcpy(p, &w0, 4);
+    memcpy(p + 4, &w1, 4);
+  }
+  p += 8;
 }
 
 static inline __attribute__((always_inline)) void emit_8px_1bpp_partial(
@@ -139,11 +157,21 @@ static inline __attribute__((always_inline)) void emit_8px_1bpp_partial(
 
 static inline __attribute__((always_inline)) void emit_8px_mc(
     tpixel * &p, const uint8_t chr, const uint8_t mc[4]) {
-  uint8_t px;
-  px = mc[(chr >> 6) & 0x03u]; *p++ = px; *p++ = px;
-  px = mc[(chr >> 4) & 0x03u]; *p++ = px; *p++ = px;
-  px = mc[(chr >> 2) & 0x03u]; *p++ = px; *p++ = px;
-  px = mc[ chr       & 0x03u]; *p++ = px; *p++ = px;
+  const uint32_t p0 = (uint32_t)mc[(chr >> 6) & 0x03u] * 0x0101u;
+  const uint32_t p1 = (uint32_t)mc[(chr >> 4) & 0x03u] * 0x0101u;
+  const uint32_t p2 = (uint32_t)mc[(chr >> 2) & 0x03u] * 0x0101u;
+  const uint32_t p3 = (uint32_t)mc[ chr       & 0x03u] * 0x0101u;
+  const uint32_t w0 = p0 | (p1 << 16);
+  const uint32_t w1 = p2 | (p3 << 16);
+  if ((reinterpret_cast<uintptr_t>(p) & 3u) == 0) {
+    uint32_t * d32 = reinterpret_cast<uint32_t *>(p);
+    d32[0] = w0;
+    d32[1] = w1;
+  } else {
+    memcpy(p, &w0, 4);
+    memcpy(p + 4, &w1, 4);
+  }
+  p += 8;
 }
 
 static inline __attribute__((always_inline)) void emit_8px_mc_partial(
@@ -1111,19 +1139,9 @@ void IRAM_ATTR vic_do(void) {
   */
 
   if ( cpu.vic.rasterLine >= LINECNT - 1 ) {
-
-    //reSID sound needs much time - too much to keep everything in sync and with stable refreshrate
-    //but it is not called very often, so most of the time, we have more time than needed.
-    //We can measure the time needed for a frame and calc a correction factor to speed things up.
-    unsigned long m = fbmicros();
-    cpu.vic.neededTime = (m - cpu.vic.timeStart);
-    cpu.vic.timeStart = m;
-    cpu.vic.lineClock.setIntervalFast(LINETIMER_DEFAULT_FREQ - ((float)cpu.vic.neededTime / (float)LINECNT - LINETIMER_DEFAULT_FREQ ));
-
     cpu.vic.rasterLine = 0;
     cpu.vic.vcbase = 0;
     cpu.vic.denLatch = 0;
-
   } else  cpu.vic.rasterLine++;
 
   int r = cpu.vic.rasterLine;
@@ -1546,16 +1564,20 @@ noDisplayIncRC:
 
             if ((cpu.vic.MXE & b) == 0) { // NO MULTICOLOR, NO SPRITE-EXPANSION
               while (bits) {
-                if (bits & 0x80000000u) SET_SPR_PIXEL(slp, color);
+                const int lz = __builtin_clz(bits);
+                slp  += lz;
+                bits <<= lz;
+                SET_SPR_PIXEL(slp, color);
                 bits <<= 1;
-                slp++;
+                ++slp;
               }
             } else {    // NO MULTICOLOR, SPRITE-EXPANSION
               while (bits) {
-                if (bits & 0x80000000u) {
-                  SET_SPR_PIXEL(slp, color);
-                  SET_SPR_PIXEL(slp + 1, color);
-                }
+                const int lz = __builtin_clz(bits);
+                slp  += (lz << 1);
+                bits <<= lz;
+                SET_SPR_PIXEL(slp, color);
+                SET_SPR_PIXEL(slp + 1, color);
                 bits <<= 1;
                 slp += 2;
               }
@@ -1570,26 +1592,28 @@ noDisplayIncRC:
 
             if ((cpu.vic.MXE & b) == 0) { // MULTICOLOR, NO SPRITE-EXPANSION
               while (bits) {
+                const int pairLz = __builtin_clz(bits) >> 1;
+                slp  += (pairLz << 1);
+                bits <<= (pairLz << 1);
                 const uint32_t c = bits >> 30;
                 bits <<= 2;
-                if (c) {
-                  const uint16_t col = colors[c];
-                  SET_SPR_PIXEL(slp, col);
-                  SET_SPR_PIXEL(slp + 1, col);
-                }
+                const uint16_t col = colors[c];
+                SET_SPR_PIXEL(slp, col);
+                SET_SPR_PIXEL(slp + 1, col);
                 slp += 2;
               }
             } else {    // MULTICOLOR, SPRITE-EXPANSION
               while (bits) {
+                const int pairLz = __builtin_clz(bits) >> 1;
+                slp  += (pairLz << 2);
+                bits <<= (pairLz << 1);
                 const uint32_t c = bits >> 30;
                 bits <<= 2;
-                if (c) {
-                  const uint16_t col = colors[c];
-                  SET_SPR_PIXEL(slp, col);
-                  SET_SPR_PIXEL(slp + 1, col);
-                  SET_SPR_PIXEL(slp + 2, col);
-                  SET_SPR_PIXEL(slp + 3, col);
-                }
+                const uint16_t col = colors[c];
+                SET_SPR_PIXEL(slp, col);
+                SET_SPR_PIXEL(slp + 1, col);
+                SET_SPR_PIXEL(slp + 2, col);
+                SET_SPR_PIXEL(slp + 3, col);
                 slp += 4;
               }
             }

@@ -39,23 +39,67 @@ public:
 	void begin(void);
 	void setSampleParameters(float clockfreq, float samplerate);
 	inline void setreg(int ofs, int val) {
-		if ((unsigned)ofs < 32u) regs[ofs] = (uint8_t)val;
-		sid.write(ofs, val);
+		const uint8_t r = (uint8_t)(ofs & 0x1F);
+		const uint8_t v = (uint8_t)val;
+		__atomic_store_n(&regs[r], v, __ATOMIC_RELAXED);
+		__atomic_store_n(&lastBusValue, v, __ATOMIC_RELAXED);
+		pushCmd(r, v);
 	}
-	inline uint8_t getreg(int ofs) { return sid.read(ofs); }
-	inline void getRegs(uint8_t out[32]) const { memcpy(out, regs, 32); }
+	inline uint8_t getreg(int ofs) const {
+		const uint8_t r = (uint8_t)(ofs & 0x1F);
+		if (r == 0x19 || r == 0x1A) return 0xFF;
+		if (r == 0x1B) return __atomic_load_n(&cachedOsc3, __ATOMIC_RELAXED);
+		if (r == 0x1C) return __atomic_load_n(&cachedEnv3, __ATOMIC_RELAXED);
+		return __atomic_load_n(&lastBusValue, __ATOMIC_RELAXED);
+	}
+	inline void getRegs(uint8_t out[32]) const {
+		for (int i = 0; i < 32; ++i) {
+			out[i] = __atomic_load_n(&regs[i], __ATOMIC_RELAXED);
+		}
+	}
 	void restoreRegs(const uint8_t in[32]);
 	void setChipModel(bool use8580);
-	inline bool isChipModel8580(void) const { return chip8580; }
+	inline bool isChipModel8580(void) const { return __atomic_load_n(&chip8580, __ATOMIC_RELAXED) != 0; }
 	void reset(void);
 	void stop(void);
 	void update(void * stream, int len);	
 	inline bool isPlaying(void) { return playing; }	
 private:
+	static constexpr uint32_t kCmdRingSize  = 512;
+	static constexpr uint32_t kCmdRingMask  = kCmdRingSize - 1u;
+	static constexpr uint8_t  kCmdReset     = 0xFE;
+	static constexpr uint8_t  kCmdChipModel = 0xFD;
+
+	struct SidCmd {
+		uint8_t op;
+		uint8_t val;
+	};
+
+	inline void pushCmd(uint8_t op, uint8_t val) {
+		const uint32_t head = __atomic_load_n(&cmdHead, __ATOMIC_RELAXED);
+		const uint32_t tail = __atomic_load_n(&cmdTail, __ATOMIC_ACQUIRE);
+		if ((head - tail) >= kCmdRingSize) {
+			__atomic_store_n(&ringOverflow, (uint8_t)1, __ATOMIC_RELEASE);
+			return;
+		}
+		cmdRing[head & kCmdRingMask].op  = op;
+		cmdRing[head & kCmdRingMask].val = val;
+		__atomic_store_n(&cmdHead, head + 1u, __ATOMIC_RELEASE);
+	}
+
+	void flushCmdRing(void);
+
 	cycle_count csdelta;
 	volatile bool playing;
-	bool chip8580 = false;
+	uint8_t chip8580 = 0;
 	uint8_t regs[32];
+	SidCmd cmdRing[kCmdRingSize];
+	uint32_t cmdHead = 0;
+	uint32_t cmdTail = 0;
+	uint8_t ringOverflow = 0;
+	uint8_t cachedOsc3 = 0;
+	uint8_t cachedEnv3 = 0;
+	uint8_t lastBusValue = 0;
 	SID sid;
 	SID* sidptr;
 };

@@ -34,7 +34,14 @@
 void AudioPlaySID::begin(void)
 {
 	sidptr = &sid;
-	this->reset();
+	cmdHead = 0;
+	cmdTail = 0;
+	ringOverflow = 0;
+	cachedOsc3 = 0;
+	cachedEnv3 = 0;
+	lastBusValue = 0;
+	memset(regs, 0, sizeof(regs));
+	sid.reset();
 	setSampleParameters(CLOCKFREQ, SAMPLERATE);
 	sid.set_chip_model(chip8580 ? MOS8580 : MOS6581);
 	sid.enable_external_filter(false);
@@ -43,8 +50,8 @@ void AudioPlaySID::begin(void)
 
 void AudioPlaySID::setChipModel(bool use8580)
 {
-	chip8580 = use8580;
-	sid.set_chip_model(chip8580 ? MOS8580 : MOS6581);
+	__atomic_store_n(&chip8580, (uint8_t)(use8580 ? 1 : 0), __ATOMIC_RELAXED);
+	pushCmd(kCmdChipModel, use8580 ? 1 : 0);
 }
 
 void AudioPlaySID::setSampleParameters(float clockfreq, float samplerate) {
@@ -54,18 +61,55 @@ void AudioPlaySID::setSampleParameters(float clockfreq, float samplerate) {
 
 void AudioPlaySID::reset(void)
 {
-	memset(regs, 0, sizeof(regs));
-	sid.reset();
+	for (int i = 0; i < 32; ++i) {
+		__atomic_store_n(&regs[i], (uint8_t)0, __ATOMIC_RELAXED);
+	}
+	__atomic_store_n(&lastBusValue, (uint8_t)0, __ATOMIC_RELAXED);
+	pushCmd(kCmdReset, 0);
 }
 
 void AudioPlaySID::restoreRegs(const uint8_t in[32])
 {
-	reset();
-	if (!in) return;
-	memcpy(regs, in, 32);
-	for (int r = 0; r <= 24; ++r) {
-		sid.write(r, regs[r]);
+	if (!in) {
+		reset();
+		return;
 	}
+	for (int i = 0; i < 32; ++i) {
+		__atomic_store_n(&regs[i], in[i], __ATOMIC_RELAXED);
+	}
+	__atomic_store_n(&lastBusValue, in[24], __ATOMIC_RELAXED);
+	pushCmd(kCmdReset, 0);
+	for (int r = 0; r <= 24; ++r) {
+		pushCmd((uint8_t)r, in[r]);
+	}
+}
+
+void AudioPlaySID::flushCmdRing(void)
+{
+	if (__atomic_exchange_n(&ringOverflow, (uint8_t)0, __ATOMIC_ACQUIRE)) {
+		const uint32_t head = __atomic_load_n(&cmdHead, __ATOMIC_ACQUIRE);
+		__atomic_store_n(&cmdTail, head, __ATOMIC_RELEASE);
+		sid.set_chip_model(__atomic_load_n(&chip8580, __ATOMIC_RELAXED) ? MOS8580 : MOS6581);
+		sid.reset();
+		for (int r = 0; r <= 24; ++r) {
+			sid.write(r, __atomic_load_n(&regs[r], __ATOMIC_RELAXED));
+		}
+		return;
+	}
+	uint32_t tail = __atomic_load_n(&cmdTail, __ATOMIC_RELAXED);
+	const uint32_t head = __atomic_load_n(&cmdHead, __ATOMIC_ACQUIRE);
+	while (tail != head) {
+		const SidCmd cmd = cmdRing[tail & kCmdRingMask];
+		++tail;
+		if (cmd.op < 32u) {
+			sid.write(cmd.op, cmd.val);
+		} else if (cmd.op == kCmdReset) {
+			sid.reset();
+		} else if (cmd.op == kCmdChipModel) {
+			sid.set_chip_model(cmd.val ? MOS8580 : MOS6581);
+		}
+	}
+	__atomic_store_n(&cmdTail, tail, __ATOMIC_RELEASE);
 }
 
 void AudioPlaySID::stop(void)
@@ -77,7 +121,10 @@ void AudioPlaySID::update(void * stream, int len) {
 	// only update if we're playing
 	if (!playing) return;
 
+	flushCmdRing();
 	cycle_count delta_t = csdelta;
 	
 	sidptr->clock(delta_t, (short int*)stream, len);
+	__atomic_store_n(&cachedOsc3, (uint8_t)sid.read(0x1b), __ATOMIC_RELAXED);
+	__atomic_store_n(&cachedEnv3, (uint8_t)sid.read(0x1c), __ATOMIC_RELAXED);
 }

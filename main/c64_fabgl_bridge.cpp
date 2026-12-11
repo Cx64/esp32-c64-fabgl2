@@ -83,7 +83,8 @@ DRAM_ATTR static uint16_t           s_c64PairLUT[256];
 DRAM_ATTR static uint8_t            s_osdFont[256 * 8];
 DRAM_ATTR static uint8_t            s_osdChars[OSD_ROWS * OSD_COLS];
 DRAM_ATTR static uint8_t            s_osdColors[OSD_ROWS * OSD_COLS]; // (bg << 4) | fg
-DRAM_ATTR static volatile bool      s_osdVisible = false;
+DRAM_ATTR static volatile bool      s_osdVisible    = false;
+DRAM_ATTR static volatile bool      s_previewActive = false;
 
 static bool s_useItalianLayout = true;  // Default: Italian PS/2 keyboard layout
 static bool s_use60HzVga       = true;  // Default: QVGA_320x240_60Hz (320x200 viewport); false = VGA_320x200_75Hz
@@ -133,12 +134,17 @@ enum EntryKind : uint8_t {
 };
 
 enum BrowserView : uint8_t {
-    VIEW_SD_DIR   = 0,
-    VIEW_DISK     = 1,
-    VIEW_T64      = 2,
-    VIEW_WIFI     = 3,
-    VIEW_STATES   = 4,
-    VIEW_SETTINGS = 5,
+    VIEW_MAIN_MENU          = 0,
+    VIEW_SD_DIR             = 1,
+    VIEW_DISK               = 2,
+    VIEW_T64                = 3,
+    VIEW_STATES             = 4,
+    VIEW_SCREENSHOT         = 5,
+    VIEW_SCREENSHOT_PREVIEW = 6,
+    VIEW_CONFIG             = 7,
+    VIEW_WIFI               = 8,
+    VIEW_BLUETOOTH          = 9,
+    VIEW_SYSTEM             = 10,
 };
 
 struct BrowserEntry {
@@ -153,14 +159,21 @@ struct BrowserEntry {
     uint32_t  t64Len;
 };
 
+struct SnapEntry {
+    char     name[64];
+    uint32_t size;
+};
+
 static constexpr int MAX_BROWSER_ENTRIES = 320;
+static constexpr int MAX_SNAP_ENTRIES    = 128;
 EXT_RAM_BSS_ATTR static BrowserEntry s_entries[MAX_BROWSER_ENTRIES];
+EXT_RAM_BSS_ATTR static SnapEntry    s_snapFiles[MAX_SNAP_ENTRIES];
 static int         s_entryCount  = 0;
 static int         s_selIndex    = 0;
 static int         s_topIndex    = 0;
-static BrowserView s_browserView = VIEW_SD_DIR;
+static BrowserView s_browserView = VIEW_MAIN_MENU;
 static uint32_t    s_wifiLastRev = 0;
-static char        s_statusMsg[41] = "F12: Close | ENTER: Load | BS: Up";
+static char        s_statusMsg[41] = "UP/DN:Move | ENTER:Open | F12:Close";
 
 /* Pending PRG RAM injection buffer in PSRAM */
 EXT_RAM_BSS_ATTR static uint8_t s_pendingPrgData[65536];
@@ -186,12 +199,32 @@ static bool          s_prevWarpToggle     = false;
 static bool          s_prevScreenshot     = false;
 
 static int           s_stateSlot          = 0;
-static volatile int  s_stateReqOp         = 0; // 0=none, 1=save, 2=load, 3=delete
+static bool          s_stateActionMode    = false;
+static int           s_stateActionIdx     = 0; // 0=Load, 1=Save, 2=Delete, 3=Back
+static volatile int  s_stateReqOp         = 0; // 0=none, 1=save, 2=load, 3=delete, 4=screenshot
 static volatile int  s_stateReqSlot       = 1;
 static volatile bool s_stateReqCloseOsd   = false;
 static volatile bool s_stateUiDirty       = false;
 static uint8_t       s_mouseMode          = C64_MOUSE_OFF;
+
+static int           s_mainMenuIdx        = 0;
 static int           s_settingsIdx        = 0;
+static bool          s_vgaConfirmActive   = false;
+static bool          s_vgaPrev60Hz        = true;
+static int64_t       s_vgaConfirmDeadlineUs = 0;
+static int           s_vgaLastSecShown    = -1;
+
+static int           s_wifiMenuIdx        = 0;
+static int           s_btMenuIdx          = 0;
+static bool          s_btConfirmSwitch    = false;
+static int           s_sysMenuIdx         = 0;
+static bool          s_sysConfirmReboot   = false;
+
+static int           s_snapCount          = 0;
+static int           s_snapSelIdx         = 0; // 0=Capture Now, 1..s_snapCount=BMP files
+static int           s_snapTopIdx         = 0;
+static int           s_previewIdx         = 0;
+static uint8_t *     s_previewBackup      = nullptr;
 
 /* =========================================================================
  * Audio State — DAC Continuous Mono on GPIO 25 ONLY
@@ -299,6 +332,43 @@ static void apply_video_palette(uint8_t palId, bool updateHardware)
     }
 }
 
+static void apply_preview_palette_from_rgb888(const uint8_t palRgb888[16][3])
+{
+    int matchedPal = -1;
+    for (int p = 0; p < C64_PAL_COUNT; ++p) {
+        bool match = true;
+        for (int c = 0; c < 16; ++c) {
+            uint8_t r8 = 0, g8 = 0, b8 = 0;
+            c64_palette_get_rgb888((uint8_t)p, (uint8_t)c, &r8, &g8, &b8);
+            if (r8 != palRgb888[c][0] || g8 != palRgb888[c][1] || b8 != palRgb888[c][2]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) {
+            matchedPal = p;
+            break;
+        }
+    }
+
+    for (int i = 0; i < 16; ++i) {
+        uint8_t r2, g2, b2;
+        if (matchedPal >= 0) {
+            c64_palette_get_rgb222((uint8_t)matchedPal, (uint8_t)i, &r2, &g2, &b2);
+        } else {
+            r2 = (uint8_t)((palRgb888[i][0] * 3u + 127u) / 255u);
+            g2 = (uint8_t)((palRgb888[i][1] * 3u + 127u) / 255u);
+            b2 = (uint8_t)((palRgb888[i][2] * 3u + 127u) / 255u);
+        }
+        s_c64RawPalette[i] = s_vgaController.createRawPixel(fabgl::RGB222(r2, g2, b2));
+    }
+    for (int b = 0; b < 256; ++b) {
+        const uint16_t lo = s_c64RawPalette[b & 0x0F];
+        const uint16_t hi = s_c64RawPalette[(b >> 4) & 0x0F];
+        s_c64PairLUT[b]   = (uint16_t)(lo | (hi << 8));
+    }
+}
+
 struct VgaModeApplyCtx {
     bool              use60Hz;
     SemaphoreHandle_t doneSem;
@@ -351,7 +421,7 @@ static void IRAM_ATTR drawScanlineISR(void * arg, uint8_t * dest, int scanLine)
     (void)arg;
     const uint8_t * lut = s_c64RawPalette;
 
-    if (s_osdVisible) {
+    if (s_osdVisible && !s_previewActive) {
         for (int line = 0; line < SCANLINES_PER_CB; ++line) {
             const int y = scanLine + line;
             if (y < C64_VGA_HEIGHT) {
@@ -1082,51 +1152,7 @@ static void scan_sd_directory(void)
     if (s_entryCount > 1) {
         qsort(s_entries, s_entryCount, sizeof(BrowserEntry), compare_entries);
     }
-    snprintf(s_statusMsg, sizeof(s_statusMsg), "ENTER:Open/Run | BS:Back | F12:Close");
-}
-
-static void render_wifi_osd(const WifiFilemanStatus & st)
-{
-    s_wifiLastRev = st.revision;
-    osd_clear(14, 6);
-    osd_fill_row(0, ' ', 1, 14);
-    char titleLine[41];
-    snprintf(titleLine, sizeof(titleLine), "** C64 FABGL2 v%.8s WIFI FILE MGR **",
-             esp_app_get_description()->version);
-    const int titleCol = ((int)OSD_COLS - (int)strlen(titleLine)) / 2;
-    osd_print(titleCol > 0 ? titleCol : 0, 0, titleLine, 1, 14);
-
-    osd_fill_row(1, ' ', 7, 6);
-    osd_print(1, 1, "ON-DEMAND SD CARD WEB FILE MANAGER", 7, 6);
-    osd_fill_row(2, '-', 14, 6);
-
-    char line[41];
-    snprintf(line, sizeof(line), "Mode : %.32s", st.modeStr[0] ? st.modeStr : "-");
-    osd_print(1, 4, line, 1, 6);
-
-    snprintf(line, sizeof(line), "SSID : %.32s", st.ssid[0] ? st.ssid : "-");
-    osd_print(1, 6, line, 1, 6);
-
-    snprintf(line, sizeof(line), "Pass : %.32s", st.passHint[0] ? st.passHint : "-");
-    osd_print(1, 7, line, 15, 6);
-
-    snprintf(line, sizeof(line), "URL  : http://%.24s", st.ipStr[0] ? st.ipStr : "...");
-    osd_print(1, 9, line, 13, 6);
-
-    snprintf(line, sizeof(line), "Root : %.32s", s_curDir);
-    osd_print(1, 11, line, 3, 6);
-
-    snprintf(line, sizeof(line), "Last : %.32s", st.lastAction[0] ? st.lastAction : "-");
-    osd_print(1, 13, line, 7, 6);
-
-    osd_print(1, 16, "Open the URL above in a browser on", 14, 6);
-    osd_print(1, 17, "your PC or phone to manage SD files.", 14, 6);
-    osd_print(1, 19, "(Tip: configure home Wi-Fi in Web UI)", 15, 6);
-
-    osd_fill_row(22, '-', 14, 6);
-    osd_print(1, 23, "F5:Force AP Mode  ESC/F6:Stop Wi-Fi", 3, 6);
-    osd_fill_row(24, ' ', 1, 11);
-    osd_print(1, 24, "Wi-Fi stays OFF during C64 emulation", 7, 11);
+    snprintf(s_statusMsg, sizeof(s_statusMsg), "ENTER:Open/Run | BS:Up | ESC:Main");
 }
 
 static const char * active_game_label(void)
@@ -1140,136 +1166,567 @@ static const char * active_game_label(void)
     return "BASIC";
 }
 
-static void render_states_osd(void)
+static void osd_draw_chrome(const char * title,
+                            const char * subtitle,
+                            const char * help1,
+                            const char * help2)
 {
     osd_clear(14, 6);
-    osd_fill_row(0, ' ', 1, 14);
-    char titleLine[41];
-    snprintf(titleLine, sizeof(titleLine), "** C64 FABGL2 v%.8s SAVE STATES **",
-             esp_app_get_description()->version);
-    const int titleCol = ((int)OSD_COLS - (int)strlen(titleLine)) / 2;
-    osd_print(titleCol > 0 ? titleCol : 0, 0, titleLine, 1, 14);
+    osd_fill_row(0, ' ', 1, 0);
+    if (title) {
+        const int len = (int)strlen(title);
+        const int col = (len < OSD_COLS) ? ((OSD_COLS - len) / 2) : 0;
+        osd_print(col, 0, title, 1, 0);
+    }
+    osd_fill_row(1, ' ', 7, 11);
+    if (subtitle) {
+        osd_print(1, 1, subtitle, 7, 11);
+    }
+    osd_fill_row(2, '-', 14, 6);
+    osd_fill_row(21, '-', 14, 6);
+    osd_fill_row(22, ' ', 13, 0);
+    if (help1) {
+        osd_print(1, 22, help1, 13, 0);
+    }
+    osd_fill_row(23, ' ', 3, 0);
+    if (help2) {
+        osd_print(1, 23, help2, 3, 0);
+    }
+    osd_fill_row(24, ' ', 7, 11);
+    osd_print(1, 24, s_statusMsg, 7, 11);
+}
 
+static void osd_draw_kv_row(int          row,
+                            bool         selected,
+                            const char * label,
+                            const char * value,
+                            uint8_t      labelFg,
+                            uint8_t      valueFg,
+                            int          labelWidth = 16)
+{
+    const int lw     = (labelWidth < 1) ? 1 : ((labelWidth > 30) ? 30 : labelWidth);
+    const int valMax = (3 + lw + 3 < OSD_COLS) ? (OSD_COLS - (3 + lw + 3)) : 0;
+
+    if (selected) {
+        osd_fill_row(row, ' ', 0, 13);
+        osd_print(1, row, ">", 0, 13);
+        char buf[41];
+        if (value && value[0] != '\0' && valMax > 0) {
+            snprintf(buf, sizeof(buf), "%-*.*s : %.*s",
+                     lw, lw, label ? label : "", valMax, value);
+        } else {
+            snprintf(buf, sizeof(buf), "%.*s", OSD_COLS - 3, label ? label : "");
+        }
+        osd_print(3, row, buf, 0, 13);
+    } else {
+        char kbuf[41];
+        snprintf(kbuf, sizeof(kbuf), "%-*.*s", lw, lw, label ? label : "");
+        osd_print(3, row, kbuf, labelFg, 6);
+        if (value && value[0] != '\0' && valMax > 0) {
+            osd_print(3 + lw + 1, row, ":", 14, 6);
+            char vbuf[41];
+            snprintf(vbuf, sizeof(vbuf), "%.*s", valMax, value);
+            osd_print(3 + lw + 3, row, vbuf, valueFg, 6);
+        }
+    }
+}
+
+static int compare_snap_desc(const void * a, const void * b)
+{
+    const SnapEntry * ea = static_cast<const SnapEntry *>(a);
+    const SnapEntry * eb = static_cast<const SnapEntry *>(b);
+    return strcasecmp(eb->name, ea->name);
+}
+
+static void scan_screenshots_dir(void)
+{
+    s_snapCount = 0;
+    if (!s_sdMounted && !mount_sdcard()) {
+        return;
+    }
+    mkdir(C64_SD_ROOT, 0775);
+    mkdir("/sdcard/c64/screenshots", 0775);
+
+    DIR * dir = opendir("/sdcard/c64/screenshots");
+    if (!dir) {
+        return;
+    }
+    struct dirent * de;
+    while ((de = readdir(dir)) != nullptr && s_snapCount < MAX_SNAP_ENTRIES) {
+        if (de->d_name[0] == '.' || !has_ext_ci(de->d_name, ".bmp")) {
+            continue;
+        }
+        char full[320];
+        snprintf(full, sizeof(full), "/sdcard/c64/screenshots/%.255s", de->d_name);
+        struct stat st;
+        if (stat(full, &st) == 0 && S_ISREG(st.st_mode)) {
+            SnapEntry & e = s_snapFiles[s_snapCount++];
+            snprintf(e.name, sizeof(e.name), "%.63s", de->d_name);
+            e.size = (uint32_t)st.st_size;
+        }
+    }
+    closedir(dir);
+
+    if (s_snapCount > 1) {
+        qsort(s_snapFiles, s_snapCount, sizeof(SnapEntry), compare_snap_desc);
+    }
+    if (s_snapSelIdx > s_snapCount) {
+        s_snapSelIdx = s_snapCount;
+    }
+}
+
+static void render_screenshot_osd(void);
+
+static void exit_screenshot_preview(bool returnToMenu)
+{
+    s_previewActive = false;
+    if (s_previewBackup) {
+        if (s_packedScanlines) {
+            memcpy(s_packedScanlines, s_previewBackup, (size_t)C64_VGA_HEIGHT * C64_PACKED_STRIDE);
+        }
+        free(s_previewBackup);
+        s_previewBackup = nullptr;
+    }
+    rebuild_palette_luts();
+    if (returnToMenu) {
+        s_browserView = VIEW_SCREENSHOT;
+        snprintf(s_statusMsg, sizeof(s_statusMsg), "UP/DN:Select  ENTER:Capture/View");
+        render_screenshot_osd();
+    }
+}
+
+static bool enter_screenshot_preview(int snapIdx)
+{
+    if (snapIdx < 0 || snapIdx >= s_snapCount || !s_packedScanlines) {
+        snprintf(s_statusMsg, sizeof(s_statusMsg), "No screenshot selected");
+        return false;
+    }
+
+    const bool hadBackup = (s_previewBackup != nullptr);
+    if (!hadBackup) {
+        s_previewBackup = static_cast<uint8_t *>(
+            heap_caps_malloc((size_t)C64_VGA_HEIGHT * C64_PACKED_STRIDE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!s_previewBackup) {
+            snprintf(s_statusMsg, sizeof(s_statusMsg), "Out of PSRAM for preview!");
+            return false;
+        }
+        memcpy(s_previewBackup, s_packedScanlines, (size_t)C64_VGA_HEIGHT * C64_PACKED_STRIDE);
+    }
+
+    char path[320];
+    snprintf(path, sizeof(path), "/sdcard/c64/screenshots/%.63s", s_snapFiles[snapIdx].name);
+    uint8_t palRgb888[16][3] = {};
+    if (!screenshot_load_bmp4(path, s_packedScanlines, C64_VGA_WIDTH, C64_VGA_HEIGHT, palRgb888)) {
+        if (s_previewBackup) {
+            memcpy(s_packedScanlines, s_previewBackup, (size_t)C64_VGA_HEIGHT * C64_PACKED_STRIDE);
+            free(s_previewBackup);
+            s_previewBackup = nullptr;
+        }
+        s_previewActive = false;
+        rebuild_palette_luts();
+        s_browserView = VIEW_SCREENSHOT;
+        snprintf(s_statusMsg, sizeof(s_statusMsg), "Invalid 320x200 4bpp BMP!");
+        return false;
+    }
+
+    apply_preview_palette_from_rgb888(palRgb888);
+    s_previewIdx    = snapIdx;
+    s_snapSelIdx    = snapIdx + 1;
+    s_browserView   = VIEW_SCREENSHOT_PREVIEW;
+    s_previewActive = true;
+    return true;
+}
+
+static constexpr int MAIN_MENU_COUNT = 7;
+
+static void render_main_menu_osd(void)
+{
+    char titleLine[41];
+    snprintf(titleLine, sizeof(titleLine), "** C64 FABGL2 v%.6s MAIN MENU **",
+             esp_app_get_description()->version);
+    char subLine[41];
+    snprintf(subLine, sizeof(subLine), "Active: %.30s", active_game_label());
+
+    osd_draw_chrome(titleLine, subLine,
+                    "UP/DN:Move        ENTER:Open Submenu",
+                    "ESC/F12:Resume Emulation");
+
+    const char * labels[MAIN_MENU_COUNT] = {
+        "SD Card Explorer",
+        "Save States",
+        "Screenshot",
+        "Configuration",
+        "Wi-Fi File Mgr",
+        "Bluetooth (BLE)",
+        "System",
+    };
+
+    char values[MAIN_MENU_COUNT][20];
+    snprintf(values[0], sizeof(values[0]), "%.17s",
+             cart_is_loaded() ? "CRT Mounted" : "PRG/D64/T64/CRT");
+    snprintf(values[1], sizeof(values[1]), "4 Slots (MicroSD)");
+    snprintf(values[2], sizeof(values[2]), "Capture & View");
+    snprintf(values[3], sizeof(values[3]), "Video/Audio/Input");
+    snprintf(values[4], sizeof(values[4]), "%.17s",
+             wifi_fileman_is_active() ? "RUNNING" : "Web SD Transfer");
+    if (s_useBleInput) {
+        const int bleDev = fabgl::BLEHIDHost::connectedDevices();
+        s_lastBleConnCount = bleDev;
+        snprintf(values[5], sizeof(values[5]), "BLE (%d dev)", bleDev);
+    } else {
+        snprintf(values[5], sizeof(values[5]), "PS/2 Wired");
+    }
+    snprintf(values[6], sizeof(values[6]), "Reset/Eject/Boot");
+
+    for (int i = 0; i < MAIN_MENU_COUNT; ++i) {
+        const int row = 4 + i * 2;
+        uint8_t vfg = 1;
+        if (i == 4 && wifi_fileman_is_active()) vfg = 13;
+        else if (i == 5 && s_useBleInput) vfg = 3;
+        osd_draw_kv_row(row, i == s_mainMenuIdx, labels[i], values[i], 3, vfg);
+    }
+
+    char summary[41];
+    snprintf(summary, sizeof(summary), "%s | %.8s | %s | %s | Joy:P%d",
+             s_use60HzVga ? "60Hz" : "75Hz",
+             c64_palette_name(s_videoPalette),
+             s_sidModel8580 ? "8580" : "6581",
+             s_useItalianLayout ? "IT" : "US",
+             emu_SwapJoysticks(1));
+    osd_print(1, 19, summary, 15, 6);
+}
+
+static void render_wifi_osd(const WifiFilemanStatus & st)
+{
+    s_wifiLastRev = st.revision;
+    char titleLine[41];
+    snprintf(titleLine, sizeof(titleLine), "** WI-FI FILE MANAGER (v%.6s) **",
+             esp_app_get_description()->version);
+    osd_draw_chrome(titleLine, "On-Demand HTTP SD Transfer (Core 0)",
+                    "UP/DN:Action   ENTER:Start/Stop",
+                    "ESC/BS:Stop & Back  F12:Close");
+
+    const bool active = (st.state != WIFI_FM_OFF && st.state != WIFI_FM_ERROR);
+    const char * stateStr = active ? (st.modeStr[0] ? st.modeStr : "ACTIVE") : "OFF (Standby)";
+    osd_draw_kv_row(4, false, "State", stateStr, 3, active ? 13 : 15, 5);
+    osd_draw_kv_row(5, false, "SSID", st.ssid[0] ? st.ssid : "-", 3, 1, 5);
+    osd_draw_kv_row(6, false, "Pass", st.passHint[0] ? st.passHint : "-", 3, 15, 5);
+    char urlBuf[41];
+    if (active && st.ipStr[0]) {
+        snprintf(urlBuf, sizeof(urlBuf), "http://%.28s", st.ipStr);
+    } else {
+        snprintf(urlBuf, sizeof(urlBuf), "-");
+    }
+    osd_draw_kv_row(7, false, "URL", urlBuf, 3, active ? 7 : 15, 5);
+    osd_draw_kv_row(8, false, "Root", s_curDir, 3, 14, 5);
+    osd_draw_kv_row(9, false, "Last", st.lastAction[0] ? st.lastAction : "-", 3, 7, 5);
+
+    osd_print(1, 11, "-- ACTIONS --", 14, 6);
+    osd_draw_kv_row(12, s_wifiMenuIdx == 0,
+                    active ? "Stop Wi-Fi" : "Start Wi-Fi",
+                    active ? "Turn OFF" : "Auto STA/AP", 1, active ? 10 : 13, 14);
+    osd_draw_kv_row(13, s_wifiMenuIdx == 1,
+                    active ? "Restart SoftAP" : "Start SoftAP",
+                    "Force AP Mode", 1, 7, 14);
+
+    osd_print(1, 16, "Open URL above on PC/phone browser.", 15, 6);
+    osd_print(1, 17, "Leaving this screen stops Wi-Fi.", 15, 6);
+}
+
+static void render_states_osd(void)
+{
+    char titleLine[41];
+    snprintf(titleLine, sizeof(titleLine), "** SAVE STATES (v%.6s) **",
+             esp_app_get_description()->version);
     char gameLine[41];
     snprintf(gameLine, sizeof(gameLine), "Game: %.33s", active_game_label());
-    osd_fill_row(1, ' ', 7, 6);
-    osd_print(1, 1, gameLine, 7, 6);
-    osd_fill_row(2, '-', 14, 6);
 
+    osd_draw_chrome(titleLine, gameLine,
+                    s_stateActionMode ? "LT/RT:Action   ENTER:Execute"
+                                      : "UP/DN:Slot     ENTER:Slot Actions",
+                    s_stateActionMode ? "ESC/BS:Cancel Action"
+                                      : "ESC/BS:Main Menu  F12:Close");
+
+    bool selExists = false;
     for (int i = 0; i < SAVESTATE_NUM_SLOTS; ++i) {
         char path[256];
         savestate_build_slot_path("/sdcard/c64/saves", active_game_label(), i + 1, path, sizeof(path));
         uint32_t sz = 0;
         const bool exists = s_sdMounted && savestate_slot_exists(path, &sz);
+        if (i == s_stateSlot) {
+            selExists = exists;
+        }
 
-        char rowText[41];
+        char lbl[16];
+        snprintf(lbl, sizeof(lbl), "Slot %d", i + 1);
+        char val[24];
         if (exists) {
-            snprintf(rowText, sizeof(rowText), "Slot %d : [SAVED %3u KB]",
-                     i + 1, (unsigned)((sz + 1023u) / 1024u));
+            snprintf(val, sizeof(val), "SAVED (%3u KB)", (unsigned)((sz + 1023u) / 1024u));
         } else {
-            snprintf(rowText, sizeof(rowText), "Slot %d : [EMPTY]", i + 1);
+            snprintf(val, sizeof(val), "EMPTY");
         }
-
-        const int row = 5 + i * 2;
-        const bool selected = (i == s_stateSlot);
-        const uint8_t fg = selected ? 0 : (exists ? 1 : 15);
-        const uint8_t bg = selected ? 13 : 6;
-        if (selected) {
-            osd_fill_row(row, ' ', fg, bg);
-            osd_print(1, row, ">", fg, bg);
-        }
-        osd_print(3, row, rowText, fg, bg);
+        osd_draw_kv_row(5 + i * 2, (i == s_stateSlot), lbl, val, 3, exists ? 7 : 15, 7);
     }
 
-    osd_print(1, 15, "Quick keys during game:", 15, 6);
-    osd_print(1, 16, "  LAlt+F5: Quick Save (Slot 1)", 3, 6);
-    osd_print(1, 17, "  LAlt+F9: Quick Load (Slot 1)", 3, 6);
+    if (s_stateActionMode) {
+        char actTitle[41];
+        snprintf(actTitle, sizeof(actTitle), "Action on Slot %d:", s_stateSlot + 1);
+        osd_print(1, 14, actTitle, 7, 6);
 
-    osd_fill_row(21, '-', 14, 6);
-    osd_print(1, 22, "S/ENTER:Save  L:Load  DEL:Delete", 13, 6);
-    osd_print(1, 23, "UP/DOWN:Slot          ESC/F3:Back", 3, 6);
-    osd_fill_row(24, ' ', 1, 11);
-    osd_print(1, 24, s_statusMsg, 7, 11);
+        const char * btns[4] = { "LOAD", "SAVE", "DELETE", "BACK" };
+        const int    cols[4] = { 2, 10, 18, 28 };
+        for (int b = 0; b < 4; ++b) {
+            const bool disabled = (!selExists && (b == 0 || b == 2));
+            const bool active   = (b == s_stateActionIdx);
+            const uint8_t fg    = active ? 0 : (disabled ? 11 : 1);
+            const uint8_t bg    = active ? 13 : 0;
+            char txt[12];
+            snprintf(txt, sizeof(txt), "[%s]", btns[b]);
+            osd_print(cols[b], 15, txt, fg, bg);
+        }
+    } else {
+        osd_print(1, 14, "Press ENTER on a slot to Load,", 14, 6);
+        osd_print(1, 15, "Save, or Delete snapshot.", 14, 6);
+    }
+
+    osd_print(1, 18, "In-game: LAlt+F5 Save1  LAlt+F9 Load1", 15, 6);
 }
 
-static constexpr int SETTINGS_ITEM_COUNT = 11;
-
-static void render_settings_osd(void)
+static void render_screenshot_osd(void)
 {
-    osd_clear(14, 6);
-    osd_fill_row(0, ' ', 1, 14);
-    osd_print(9, 0, "** C64 SETTINGS (NVS) **", 1, 14);
-    osd_fill_row(1, ' ', 7, 6);
-    osd_print(1, 1, "Video, Audio, Warp & Input Setup", 7, 6);
-    osd_fill_row(2, '-', 14, 6);
+    char titleLine[41];
+    snprintf(titleLine, sizeof(titleLine), "** SCREENSHOTS (v%.6s) **",
+             esp_app_get_description()->version);
+    char subLine[41];
+    snprintf(subLine, sizeof(subLine), "/sdcard/c64/screenshots (%d BMP)", s_snapCount);
 
-    char labels[SETTINGS_ITEM_COUNT][41];
-    snprintf(labels[0], sizeof(labels[0]), "Video Palette : %s",
-             c64_palette_name(s_videoPalette));
-    snprintf(labels[1], sizeof(labels[1]), "SID Model     : %s",
-             s_sidModel8580 ? "MOS8580" : "MOS6581");
-    snprintf(labels[2], sizeof(labels[2]), "Audio Volume  : %u%%",
-             (unsigned)s_audioVolumePct);
-    snprintf(labels[3], sizeof(labels[3]), "Audio Mute    : %s",
-             s_audioMuted ? "ON" : "OFF");
-    snprintf(labels[4], sizeof(labels[4]), "Warp Mode     : %s",
-             s_warpMode ? "ON (LAlt+W)" : "OFF");
-    snprintf(labels[5], sizeof(labels[5]), "Mouse Port 1  : %s",
-             mouse_emu_mode_name(static_cast<C64MouseMode>(s_mouseMode)));
-    snprintf(labels[6], sizeof(labels[6]), "Input Mode    : %s (Rbt)",
-             s_useBleInput ? "BLE Wireless" : "PS/2");
-    snprintf(labels[7], sizeof(labels[7]), "Keyboard Map  : %s",
-             s_useItalianLayout ? "IT (Italian)" : "US (English)");
-    snprintf(labels[8], sizeof(labels[8]), "VGA Timing    : %s",
-             s_use60HzVga ? "60Hz (320x240)" : "75Hz (320x200)");
-    snprintf(labels[9], sizeof(labels[9]), "Joystick Port : %s",
-             (emu_SwapJoysticks(1) == 1) ? "Port 1 (Swapped)" : "Port 2 (Std)");
-    snprintf(labels[10], sizeof(labels[10]), "Serial Perf   : %s",
-             s_perfLogEnabled ? "ON" : "OFF");
+    osd_draw_chrome(titleLine, subLine,
+                    "UP/DN:Select   ENTER:Capture / View",
+                    "ESC/BS:Main Menu  F12:Close");
 
-    for (int i = 0; i < SETTINGS_ITEM_COUNT; ++i) {
-        const int row      = 4 + i;
-        const bool sel     = (i == s_settingsIdx);
-        const uint8_t fg   = sel ? 0 : 1;
-        const uint8_t bg   = sel ? 13 : 6;
-        if (sel) {
-            osd_fill_row(row, ' ', fg, bg);
-            osd_print(1, row, ">", fg, bg);
-        }
-        osd_print(3, row, labels[i], fg, bg);
+    const int totalItems = 1 + s_snapCount;
+    constexpr int SNAP_START_ROW = 4;
+    constexpr int SNAP_ROWS      = 15;
+
+    if (s_snapSelIdx >= totalItems) {
+        s_snapSelIdx = totalItems - 1;
+    }
+    if (s_snapSelIdx < 0) {
+        s_snapSelIdx = 0;
+    }
+    if (s_snapSelIdx < s_snapTopIdx) {
+        s_snapTopIdx = s_snapSelIdx;
+    } else if (s_snapSelIdx >= s_snapTopIdx + SNAP_ROWS) {
+        s_snapTopIdx = s_snapSelIdx - SNAP_ROWS + 1;
     }
 
-    osd_print(1, 16, "Hotkeys: LAlt+W:Warp LAlt+F5/F9:Sav", 3, 6);
+    for (int i = 0; i < SNAP_ROWS; ++i) {
+        const int idx = s_snapTopIdx + i;
+        if (idx >= totalItems) {
+            break;
+        }
+        const int  row = SNAP_START_ROW + i;
+        const bool sel = (idx == s_snapSelIdx);
+        if (idx == 0) {
+            const uint8_t fg = sel ? 0 : 7;
+            const uint8_t bg = sel ? 13 : 6;
+            if (sel) {
+                osd_fill_row(row, ' ', fg, bg);
+                osd_print(1, row, ">", fg, bg);
+            }
+            osd_print(3, row, "[+] Capture Screenshot Now", fg, bg);
+        } else {
+            const SnapEntry & e = s_snapFiles[idx - 1];
+            const uint8_t fg = sel ? 0 : 1;
+            const uint8_t bg = sel ? 13 : 6;
+            if (sel) {
+                osd_fill_row(row, ' ', fg, bg);
+                osd_print(1, row, ">", fg, bg);
+            }
+            char rowBuf[41];
+            snprintf(rowBuf, sizeof(rowBuf), "%-27.27s %4uKB",
+                     e.name, (unsigned)((e.size + 1023u) / 1024u));
+            osd_print(3, row, rowBuf, fg, bg);
+        }
+    }
+
+    if (s_snapCount == 0) {
+        osd_print(3, 7, "No .BMP screenshots yet.", 15, 6);
+        osd_print(3, 8, "Select [+] or press PrintScreen.", 14, 6);
+    }
+
+    osd_print(1, 20, "In-game: PrintScreen or LAlt+F1", 15, 6);
+}
+
+static constexpr int SETTINGS_ITEM_COUNT = 10;
+
+static void render_config_osd(void)
+{
+    char titleLine[41];
+    snprintf(titleLine, sizeof(titleLine), "** CONFIGURATION (v%.6s) **",
+             esp_app_get_description()->version);
+    osd_draw_chrome(titleLine, "Video, Audio, Emulation & Input (NVS)",
+                    s_vgaConfirmActive ? "ENTER:Keep Mode  ESC/LT/RT:Revert"
+                                       : "UP/DN:Select   LT/RT/ENT:Change",
+                    s_vgaConfirmActive ? "Auto-reverts if not confirmed"
+                                       : "ESC/BS:Main Menu  F12:Close");
+
+    osd_print(1, 3, "-- VIDEO & AUDIO --", 14, 6);
+    osd_print(1, 10, "-- EMULATION & INPUT --", 14, 6);
+    osd_print(1, 16, "-- DIAGNOSTICS --", 14, 6);
+
+    const int itemRows[SETTINGS_ITEM_COUNT] = {
+        4, 5, 6, 7, 8,    // Video Palette, VGA Timing, SID Model, Audio Volume, Audio Mute
+        11, 12, 13, 14,   // Warp Mode, Keyboard Map, Joystick Port, Mouse Port 1
+        17                // Serial Perf
+    };
+    const char * labels[SETTINGS_ITEM_COUNT] = {
+        "Video Palette",
+        "VGA Timing",
+        "SID Model",
+        "Audio Volume",
+        "Audio Mute",
+        "Warp Mode",
+        "Keyboard Map",
+        "Joystick Port",
+        "Mouse Port 1",
+        "Serial Perf",
+    };
+
+    char values[SETTINGS_ITEM_COUNT][20];
+    snprintf(values[0], sizeof(values[0]), "%s", c64_palette_name(s_videoPalette));
+    snprintf(values[1], sizeof(values[1]), "%s", s_use60HzVga ? "60Hz (320x240)" : "75Hz (320x200)");
+    snprintf(values[2], sizeof(values[2]), "%s", s_sidModel8580 ? "MOS8580" : "MOS6581");
+    snprintf(values[3], sizeof(values[3]), "%u%%", (unsigned)s_audioVolumePct);
+    snprintf(values[4], sizeof(values[4]), "%s", s_audioMuted ? "ON" : "OFF");
+    snprintf(values[5], sizeof(values[5]), "%s", s_warpMode ? "ON (LAlt+W)" : "OFF");
+    snprintf(values[6], sizeof(values[6]), "%s", s_useItalianLayout ? "IT (Italian)" : "US (English)");
+    snprintf(values[7], sizeof(values[7]), "%s", (emu_SwapJoysticks(1) == 1) ? "Port 1 (Swap)" : "Port 2 (Std)");
+    snprintf(values[8], sizeof(values[8]), "%s", mouse_emu_mode_name(static_cast<C64MouseMode>(s_mouseMode)));
+    snprintf(values[9], sizeof(values[9]), "%s", s_perfLogEnabled ? "ON" : "OFF");
+
+    const uint8_t valueFg[SETTINGS_ITEM_COUNT] = {
+        1,
+        s_use60HzVga ? (uint8_t)1 : (uint8_t)7,
+        1,
+        1,
+        s_audioMuted ? (uint8_t)7 : (uint8_t)15,
+        s_warpMode ? (uint8_t)7 : (uint8_t)15,
+        1,
+        1,
+        1,
+        s_perfLogEnabled ? (uint8_t)7 : (uint8_t)15,
+    };
+
+    for (int i = 0; i < SETTINGS_ITEM_COUNT; ++i) {
+        osd_draw_kv_row(itemRows[i], (i == s_settingsIdx), labels[i], values[i], 3, valueFg[i], 13);
+    }
+
+    if (s_vgaConfirmActive) {
+        const int64_t remUs  = s_vgaConfirmDeadlineUs - esp_timer_get_time();
+        const int     secRem = (remUs > 0) ? (int)((remUs + 999999LL) / 1000000LL) : 0;
+        osd_fill_row(19, ' ', 7, 0);
+        osd_fill_row(20, ' ', 1, 0);
+        char line19[41], line20[41];
+        snprintf(line19, sizeof(line19), "Keep %s? ENTER:Save ESC:Undo",
+                 s_use60HzVga ? "60Hz" : "75Hz");
+        snprintf(line20, sizeof(line20), "Auto-reverting in %d sec...", secRem);
+        osd_print(1, 19, line19, 7, 0);
+        osd_print(1, 20, line20, 13, 0);
+    }
+}
+
+static void render_bluetooth_osd(void)
+{
+    char titleLine[41];
+    snprintf(titleLine, sizeof(titleLine), "** BLUETOOTH & INPUT (v%.6s) **",
+             esp_app_get_description()->version);
+    osd_draw_chrome(titleLine, "PS/2 Wired vs BLE HID Keyboard & Mouse",
+                    s_btConfirmSwitch ? "ENTER:Confirm & Reboot  ESC:Cancel"
+                                      : "UP/DN:Action   ENTER:Execute",
+                    s_btConfirmSwitch ? "Input switch triggers reboot"
+                                      : "ESC/BS:Main Menu  F12:Close");
+
+    osd_draw_kv_row(4, false, "Input Mode",
+                    s_useBleInput ? "BLE Wireless" : "PS/2 Wired",
+                    3, s_useBleInput ? 3 : 1, 11);
+
+    char devBuf[24];
+    if (s_useBleInput) {
+        const int bleDev = fabgl::BLEHIDHost::connectedDevices();
+        s_lastBleConnCount = bleDev;
+        snprintf(devBuf, sizeof(devBuf), "%d connected", bleDev);
+        osd_draw_kv_row(5, false, "BLE Devices", devBuf, 3, (bleDev > 0) ? 13 : 7, 11);
+    } else {
+        osd_draw_kv_row(5, false, "BLE Devices", "Off (PS/2 Mode)", 3, 15, 11);
+    }
 
     fabgl::Mouse * mouse = fabgl::PS2Controller::mouse();
     const bool mouseAvail = (mouse != nullptr && mouse->isMouseAvailable());
-    char hwLine[41];
-    if (s_useBleInput) {
-        snprintf(hwLine, sizeof(hwLine), "Mouse HW: %s (BLE dev: %d)",
-                 mouseAvail ? "Detected" : "Virtual/Standby",
-                 fabgl::BLEHIDHost::connectedDevices());
-    } else {
-        snprintf(hwLine, sizeof(hwLine), "PS/2 Mouse HW : %s",
-                 mouseAvail ? "Detected (GPIO26/27)" : "Not detected");
-    }
-    osd_print(1, 18, hwLine, 15, 6);
+    osd_draw_kv_row(6, false, "Mouse HW",
+                    mouseAvail ? "Detected" : (s_useBleInput ? "Standby" : "Not detected"),
+                    3, mouseAvail ? 13 : 15, 11);
 
-    osd_fill_row(21, '-', 14, 6);
-    osd_print(1, 22, "UP/DN:Select   LEFT/RIGHT/ENT:Change", 13, 6);
-    osd_print(1, 23, "ESC/BS/F2:Back to Browser", 3, 6);
-    osd_fill_row(24, ' ', 1, 11);
-    osd_print(1, 24, s_statusMsg, 7, 11);
+    osd_print(1, 8, "-- ACTIONS --", 14, 6);
+    osd_draw_kv_row(9, s_btMenuIdx == 0, "Switch Input",
+                    s_useBleInput ? "-> PS/2 (Reboot)" : "-> BLE (Reboot)",
+                    1, 7, 15);
+    osd_draw_kv_row(10, s_btMenuIdx == 1, "Forget BLE Pair",
+                    s_useBleInput ? "Clear All Bonds" : "BLE Mode Only",
+                    1, s_useBleInput ? 10 : 11, 15);
+
+    if (s_btConfirmSwitch) {
+        osd_fill_row(14, ' ', 7, 0);
+        osd_fill_row(15, ' ', 1, 0);
+        char msg[41];
+        snprintf(msg, sizeof(msg), "Switch to %s & Reboot?",
+                 s_useBleInput ? "PS/2 Wired" : "BLE Wireless");
+        osd_print(1, 14, msg, 7, 0);
+        osd_print(1, 15, "Press ENTER to confirm, ESC to cancel", 13, 0);
+    }
+
+    osd_print(1, 19, "Failsafe: Hold BOOT or /c64/ps2.txt", 15, 6);
+}
+
+static void render_system_osd(void)
+{
+    char titleLine[41];
+    snprintf(titleLine, sizeof(titleLine), "** SYSTEM CONTROL (v%.6s) **",
+             esp_app_get_description()->version);
+    osd_draw_chrome(titleLine, "Machine Reset, Cartridge & Reboot",
+                    s_sysConfirmReboot ? "ENTER:Confirm Reboot  ESC:Cancel"
+                                       : "UP/DN:Action   ENTER:Execute",
+                    s_sysConfirmReboot ? "All unsaved C64 RAM will be lost"
+                                       : "ESC/BS:Main Menu  F12:Close");
+
+    osd_draw_kv_row(4, false, "Active Game", active_game_label(), 3, 1, 11);
+    osd_draw_kv_row(5, false, "Cartridge",
+                    cart_is_loaded() ? cart_get_name() : "None",
+                    3, cart_is_loaded() ? 7 : 15, 11);
+    osd_draw_kv_row(6, false, "Firmware",
+                    esp_app_get_description()->version,
+                    3, 14, 11);
+
+    osd_print(1, 8, "-- ACTIONS --", 14, 6);
+    osd_draw_kv_row(9,  s_sysMenuIdx == 0, "Cold Reset C64", "Restore BASIC", 1, 7, 15);
+    osd_draw_kv_row(10, s_sysMenuIdx == 1, "Eject Cartridge",
+                    cart_is_loaded() ? "Unload & Reset" : "No CRT Loaded",
+                    1, cart_is_loaded() ? 10 : 11, 15);
+    osd_draw_kv_row(11, s_sysMenuIdx == 2, "Reboot ESP32", "Restart Board", 1, 10, 15);
+
+    if (s_sysConfirmReboot) {
+        osd_fill_row(15, ' ', 7, 0);
+        osd_fill_row(16, ' ', 1, 0);
+        osd_print(1, 15, "Reboot ESP32 hardware now?", 7, 0);
+        osd_print(1, 16, "Press ENTER to confirm, ESC to cancel", 13, 0);
+    }
 }
 
 static void render_osd_menu(void)
 {
-    osd_clear(14, 6); // Light blue on C64 blue
-    osd_fill_row(0, ' ', 1, 14);
     char titleLine[41];
-    snprintf(titleLine, sizeof(titleLine), "** C64 FABGL2 v%.8s FILE SELECTOR **",
+    snprintf(titleLine, sizeof(titleLine), "** SD CARD EXPLORER (v%.6s) **",
              esp_app_get_description()->version);
-    const int titleCol = ((int)OSD_COLS - (int)strlen(titleLine)) / 2;
-    osd_print(titleCol > 0 ? titleCol : 0, 0, titleLine, 1, 14);
 
     char pathLine[41];
     if (s_browserView == VIEW_DISK) {
@@ -1284,9 +1741,10 @@ static void render_osd_menu(void)
     } else {
         snprintf(pathLine, sizeof(pathLine), "DIR: %.34s", s_curDir);
     }
-    osd_fill_row(1, ' ', 7, 6);
-    osd_print(1, 1, pathLine, 7, 6);
-    osd_fill_row(2, '-', 14, 6);
+
+    osd_draw_chrome(titleLine, pathLine,
+                    "UP/DN:Move  LT/RT:Page  ENTER:Open/Run",
+                    "BS:Parent   ESC:Main Menu   F12:Close");
 
     constexpr int LIST_START_ROW = 3;
     constexpr int LIST_ROWS      = 18;
@@ -1326,34 +1784,6 @@ static void render_osd_menu(void)
             osd_print(2, LIST_START_ROW + i, s_entries[idx].disp, fg, bg);
         }
     }
-
-    osd_fill_row(21, '-', 14, 6);
-    char inLine[41];
-    if (s_useBleInput) {
-        const int bleDev = fabgl::BLEHIDHost::connectedDevices();
-        s_lastBleConnCount = bleDev;
-        if (cart_is_loaded()) {
-            snprintf(inLine, sizeof(inLine), "F1:Snp F2:Cfg F3:Sav F4:BL%d F5:U F6:W", bleDev);
-        } else {
-            snprintf(inLine, sizeof(inLine), "F1:Snp F2:Cfg F3:Sav F4:BL%d F5:Unp F6:WF", bleDev);
-        }
-    } else {
-        if (cart_is_loaded()) {
-            snprintf(inLine, sizeof(inLine), "F1:Snp F2:Cfg F3:Sav F4:PS2 F6:WF F7:Ej");
-        } else {
-            snprintf(inLine, sizeof(inLine), "F1:Snp F2:Cfg F3:Sav F4:PS2 F6:WiFi");
-        }
-    }
-    osd_print(1, 22, inLine, 13, 6);
-    char cfgLine[41];
-    snprintf(cfgLine, sizeof(cfgLine), "F8:Perf:%s F9:Kbd:%s F10:%s F11:J%d",
-             s_perfLogEnabled ? "ON" : "OFF",
-             s_useItalianLayout ? "IT" : "US",
-             s_use60HzVga ? "60Hz" : "75Hz",
-             emu_SwapJoysticks(1));
-    osd_print(1, 23, cfgLine, 3, 6);
-    osd_fill_row(24, ' ', 1, 11);
-    osd_print(1, 24, s_statusMsg, 7, 11);
 }
 
 /* =========================================================================
@@ -1632,13 +2062,113 @@ static void handle_osd_input(fabgl::Keyboard * kb)
         return;
     }
 
+    if (s_browserView == VIEW_MAIN_MENU) {
+        fabgl::VirtualKeyItem item;
+        bool redrawMain = false;
+        if (s_useBleInput && fabgl::BLEHIDHost::connectedDevices() != s_lastBleConnCount) {
+            redrawMain = true;
+        }
+        while (kb->virtualKeyAvailable() > 0) {
+            if (!kb->getNextVirtualKey(&item, 0)) {
+                break;
+            }
+            if (!item.down) {
+                continue;
+            }
+            if (item.vk == fabgl::VK_ESCAPE) {
+                c64_bridge_set_menu_open(false);
+                return;
+            }
+            if (item.vk == fabgl::VK_UP || item.vk == fabgl::VK_KP_UP) {
+                s_mainMenuIdx = (s_mainMenuIdx > 0) ? (s_mainMenuIdx - 1) : (MAIN_MENU_COUNT - 1);
+                redrawMain = true;
+            } else if (item.vk == fabgl::VK_DOWN || item.vk == fabgl::VK_KP_DOWN) {
+                s_mainMenuIdx = (s_mainMenuIdx + 1) % MAIN_MENU_COUNT;
+                redrawMain = true;
+            } else if (item.vk == fabgl::VK_RETURN || item.vk == fabgl::VK_KP_ENTER ||
+                       item.vk == fabgl::VK_RIGHT || item.vk == fabgl::VK_KP_RIGHT) {
+                switch (s_mainMenuIdx) {
+                case 0: // SD Card Explorer
+                    if (!s_sdMounted && !mount_sdcard()) {
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "SD card not mounted!");
+                        redrawMain = true;
+                    } else {
+                        scan_sd_directory();
+                        render_osd_menu();
+                        return;
+                    }
+                    break;
+                case 1: // Save States
+                    if (!s_sdMounted && !mount_sdcard()) {
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "SD card not mounted!");
+                        redrawMain = true;
+                    } else {
+                        s_browserView     = VIEW_STATES;
+                        s_stateActionMode = false;
+                        s_stateActionIdx  = 0;
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Select slot & press ENTER");
+                        render_states_osd();
+                        return;
+                    }
+                    break;
+                case 2: // Screenshot
+                    s_browserView = VIEW_SCREENSHOT;
+                    scan_screenshots_dir();
+                    snprintf(s_statusMsg, sizeof(s_statusMsg), "ENTER:Capture or View BMP");
+                    render_screenshot_osd();
+                    return;
+                case 3: // Configuration
+                    s_browserView      = VIEW_CONFIG;
+                    s_vgaConfirmActive = false;
+                    s_vgaLastSecShown  = -1;
+                    snprintf(s_statusMsg, sizeof(s_statusMsg), "LT/RT/ENTER to change option");
+                    render_config_osd();
+                    return;
+                case 4: // Wi-Fi File Manager
+                    if (!s_sdMounted && !mount_sdcard()) {
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "SD card not mounted!");
+                        redrawMain = true;
+                    } else {
+                        disk_cache_clear();
+                        s_browserView = VIEW_WIFI;
+                        s_wifiMenuIdx = 0;
+                        WifiFilemanStatus wst;
+                        wifi_fileman_get_status(&wst);
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Press ENTER to start Web Server");
+                        render_wifi_osd(wst);
+                        return;
+                    }
+                    break;
+                case 5: // Bluetooth (BLE)
+                    s_browserView     = VIEW_BLUETOOTH;
+                    s_btMenuIdx       = 0;
+                    s_btConfirmSwitch = false;
+                    snprintf(s_statusMsg, sizeof(s_statusMsg), "PS/2 & BLE wireless settings");
+                    render_bluetooth_osd();
+                    return;
+                case 6: // System
+                    s_browserView      = VIEW_SYSTEM;
+                    s_sysMenuIdx       = 0;
+                    s_sysConfirmReboot = false;
+                    snprintf(s_statusMsg, sizeof(s_statusMsg), "Machine reset & cartridge control");
+                    render_system_osd();
+                    return;
+                default:
+                    break;
+                }
+            }
+        }
+        if (redrawMain) {
+            render_main_menu_osd();
+        }
+        return;
+    }
+
     if (s_browserView == VIEW_WIFI) {
         wifi_fileman_poll();
         WifiFilemanStatus st;
         wifi_fileman_get_status(&st);
-        if (st.revision != s_wifiLastRev) {
-            render_wifi_osd(st);
-        }
+        bool redrawWifi = (st.revision != s_wifiLastRev);
 
         fabgl::VirtualKeyItem item;
         while (kb->virtualKeyAvailable() > 0) {
@@ -1648,31 +2178,50 @@ static void handle_osd_input(fabgl::Keyboard * kb)
             if (!item.down) {
                 continue;
             }
-            if (item.vk == fabgl::VK_ESCAPE || item.vk == fabgl::VK_F6) {
+            if (item.vk == fabgl::VK_ESCAPE || item.vk == fabgl::VK_BACKSPACE) {
                 wifi_fileman_stop();
                 disk_cache_clear();
-                scan_sd_directory();
-                render_osd_menu();
+                s_browserView = VIEW_MAIN_MENU;
+                snprintf(s_statusMsg, sizeof(s_statusMsg), "Wi-Fi stopped");
+                render_main_menu_osd();
                 return;
             }
-            if (item.vk == fabgl::VK_F5) {
-                wifi_fileman_stop();
-                wifi_fileman_start(s_curDir, true);
+            if (item.vk == fabgl::VK_UP || item.vk == fabgl::VK_KP_UP ||
+                item.vk == fabgl::VK_DOWN || item.vk == fabgl::VK_KP_DOWN) {
+                s_wifiMenuIdx = (s_wifiMenuIdx == 0) ? 1 : 0;
+                redrawWifi = true;
+            } else if (item.vk == fabgl::VK_RETURN || item.vk == fabgl::VK_KP_ENTER) {
                 wifi_fileman_get_status(&st);
-                render_wifi_osd(st);
-                return;
+                if (s_wifiMenuIdx == 0) {
+                    if (st.state != WIFI_FM_OFF && st.state != WIFI_FM_ERROR) {
+                        wifi_fileman_stop();
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Wi-Fi server stopped");
+                    } else {
+                        wifi_fileman_start(s_curDir, false);
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Starting Wi-Fi server...");
+                    }
+                } else {
+                    wifi_fileman_stop();
+                    wifi_fileman_start(s_curDir, true);
+                    snprintf(s_statusMsg, sizeof(s_statusMsg), "Starting SoftAP mode...");
+                }
+                wifi_fileman_get_status(&st);
+                redrawWifi = true;
             }
+        }
+        if (redrawWifi) {
+            render_wifi_osd(st);
         }
         return;
     }
 
     if (s_browserView == VIEW_STATES) {
+        bool redrawStates = false;
         if (s_stateUiDirty) {
             s_stateUiDirty = false;
-            render_states_osd();
+            redrawStates   = true;
         }
         fabgl::VirtualKeyItem item;
-        bool redrawStates = false;
         while (kb->virtualKeyAvailable() > 0) {
             if (!kb->getNextVirtualKey(&item, 0)) {
                 break;
@@ -1680,40 +2229,84 @@ static void handle_osd_input(fabgl::Keyboard * kb)
             if (!item.down) {
                 continue;
             }
-            if (item.vk == fabgl::VK_ESCAPE || item.vk == fabgl::VK_BACKSPACE || item.vk == fabgl::VK_F3) {
-                scan_sd_directory();
-                render_osd_menu();
-                return;
-            }
-            if (item.vk == fabgl::VK_UP || item.vk == fabgl::VK_KP_UP) {
-                if (s_stateSlot > 0) {
-                    --s_stateSlot;
+            if (s_stateActionMode) {
+                if (item.vk == fabgl::VK_ESCAPE || item.vk == fabgl::VK_BACKSPACE) {
+                    s_stateActionMode = false;
                     redrawStates = true;
-                }
-            } else if (item.vk == fabgl::VK_DOWN || item.vk == fabgl::VK_KP_DOWN) {
-                if (s_stateSlot + 1 < SAVESTATE_NUM_SLOTS) {
-                    ++s_stateSlot;
+                } else if (item.vk == fabgl::VK_LEFT || item.vk == fabgl::VK_KP_LEFT ||
+                           item.vk == fabgl::VK_UP || item.vk == fabgl::VK_KP_UP) {
+                    s_stateActionIdx = (s_stateActionIdx + 3) % 4;
                     redrawStates = true;
+                } else if (item.vk == fabgl::VK_RIGHT || item.vk == fabgl::VK_KP_RIGHT ||
+                           item.vk == fabgl::VK_DOWN || item.vk == fabgl::VK_KP_DOWN) {
+                    s_stateActionIdx = (s_stateActionIdx + 1) % 4;
+                    redrawStates = true;
+                } else if (item.vk == fabgl::VK_RETURN || item.vk == fabgl::VK_KP_ENTER) {
+                    char path[256];
+                    savestate_build_slot_path("/sdcard/c64/saves", active_game_label(),
+                                              s_stateSlot + 1, path, sizeof(path));
+                    uint32_t sz = 0;
+                    const bool exists = s_sdMounted && savestate_slot_exists(path, &sz);
+
+                    if (s_stateActionIdx == 3) { // BACK
+                        s_stateActionMode = false;
+                        redrawStates = true;
+                    } else if (s_stateReqOp == 0) {
+                        if (s_stateActionIdx == 0) { // LOAD
+                            if (exists) {
+                                snprintf(s_statusMsg, sizeof(s_statusMsg), "Loading Slot %d...", s_stateSlot + 1);
+                                s_stateReqSlot     = s_stateSlot + 1;
+                                s_stateReqCloseOsd = true;
+                                s_stateReqOp       = 2;
+                                s_stateActionMode  = false;
+                            } else {
+                                snprintf(s_statusMsg, sizeof(s_statusMsg), "Slot %d is empty!", s_stateSlot + 1);
+                            }
+                            redrawStates = true;
+                        } else if (s_stateActionIdx == 1) { // SAVE
+                            snprintf(s_statusMsg, sizeof(s_statusMsg), "Saving Slot %d...", s_stateSlot + 1);
+                            s_stateReqSlot     = s_stateSlot + 1;
+                            s_stateReqCloseOsd = false;
+                            s_stateReqOp       = 1;
+                            s_stateActionMode  = false;
+                            redrawStates       = true;
+                        } else if (s_stateActionIdx == 2) { // DELETE
+                            if (exists) {
+                                snprintf(s_statusMsg, sizeof(s_statusMsg), "Deleting Slot %d...", s_stateSlot + 1);
+                                s_stateReqSlot     = s_stateSlot + 1;
+                                s_stateReqCloseOsd = false;
+                                s_stateReqOp       = 3;
+                                s_stateActionMode  = false;
+                            } else {
+                                snprintf(s_statusMsg, sizeof(s_statusMsg), "Slot %d already empty!", s_stateSlot + 1);
+                            }
+                            redrawStates = true;
+                        }
+                    }
                 }
-            } else if (s_stateReqOp == 0) {
-                const char ch = (char)tolower((unsigned char)item.ASCII);
-                if (ch == 's' || item.vk == fabgl::VK_RETURN || item.vk == fabgl::VK_KP_ENTER) {
-                    snprintf(s_statusMsg, sizeof(s_statusMsg), "Saving Slot %d...", s_stateSlot + 1);
-                    s_stateReqSlot     = s_stateSlot + 1;
-                    s_stateReqCloseOsd = false;
-                    s_stateReqOp       = 1;
-                    redrawStates       = true;
-                } else if (ch == 'l') {
-                    snprintf(s_statusMsg, sizeof(s_statusMsg), "Loading Slot %d...", s_stateSlot + 1);
-                    s_stateReqSlot     = s_stateSlot + 1;
-                    s_stateReqCloseOsd = true;
-                    s_stateReqOp       = 2;
-                    redrawStates       = true;
-                } else if (item.vk == fabgl::VK_DELETE || ch == 'd') {
-                    s_stateReqSlot     = s_stateSlot + 1;
-                    s_stateReqCloseOsd = false;
-                    s_stateReqOp       = 3;
-                    redrawStates       = true;
+            } else {
+                if (item.vk == fabgl::VK_ESCAPE || item.vk == fabgl::VK_BACKSPACE) {
+                    s_browserView = VIEW_MAIN_MENU;
+                    snprintf(s_statusMsg, sizeof(s_statusMsg), "UP/DN:Move | ENTER:Open | F12:Close");
+                    render_main_menu_osd();
+                    return;
+                }
+                if (item.vk == fabgl::VK_UP || item.vk == fabgl::VK_KP_UP) {
+                    s_stateSlot = (s_stateSlot > 0) ? (s_stateSlot - 1) : (SAVESTATE_NUM_SLOTS - 1);
+                    redrawStates = true;
+                } else if (item.vk == fabgl::VK_DOWN || item.vk == fabgl::VK_KP_DOWN) {
+                    s_stateSlot = (s_stateSlot + 1) % SAVESTATE_NUM_SLOTS;
+                    redrawStates = true;
+                } else if (item.vk == fabgl::VK_RETURN || item.vk == fabgl::VK_KP_ENTER ||
+                           item.vk == fabgl::VK_RIGHT || item.vk == fabgl::VK_KP_RIGHT) {
+                    char path[256];
+                    savestate_build_slot_path("/sdcard/c64/saves", active_game_label(),
+                                              s_stateSlot + 1, path, sizeof(path));
+                    uint32_t sz = 0;
+                    const bool exists = s_sdMounted && savestate_slot_exists(path, &sz);
+                    s_stateActionMode = true;
+                    s_stateActionIdx  = exists ? 0 : 1; // Default LOAD if saved, SAVE if empty
+                    redrawStates      = true;
                 }
             }
         }
@@ -1723,9 +2316,8 @@ static void handle_osd_input(fabgl::Keyboard * kb)
         return;
     }
 
-    if (s_browserView == VIEW_SETTINGS) {
+    if (s_browserView == VIEW_SCREENSHOT_PREVIEW) {
         fabgl::VirtualKeyItem item;
-        bool redrawSettings = false;
         while (kb->virtualKeyAvailable() > 0) {
             if (!kb->getNextVirtualKey(&item, 0)) {
                 break;
@@ -1733,17 +2325,153 @@ static void handle_osd_input(fabgl::Keyboard * kb)
             if (!item.down) {
                 continue;
             }
-            if (item.vk == fabgl::VK_ESCAPE || item.vk == fabgl::VK_BACKSPACE || item.vk == fabgl::VK_F2) {
-                scan_sd_directory();
-                render_osd_menu();
+            if (item.vk == fabgl::VK_ESCAPE || item.vk == fabgl::VK_BACKSPACE ||
+                item.vk == fabgl::VK_RETURN || item.vk == fabgl::VK_KP_ENTER) {
+                exit_screenshot_preview(true);
+                return;
+            }
+            if (item.vk == fabgl::VK_LEFT || item.vk == fabgl::VK_KP_LEFT ||
+                item.vk == fabgl::VK_UP || item.vk == fabgl::VK_KP_UP) {
+                if (s_snapCount > 0) {
+                    const int prev = (s_previewIdx > 0) ? (s_previewIdx - 1) : (s_snapCount - 1);
+                    if (!enter_screenshot_preview(prev)) {
+                        render_screenshot_osd();
+                    }
+                    return;
+                }
+            } else if (item.vk == fabgl::VK_RIGHT || item.vk == fabgl::VK_KP_RIGHT ||
+                       item.vk == fabgl::VK_DOWN || item.vk == fabgl::VK_KP_DOWN) {
+                if (s_snapCount > 0) {
+                    const int next = (s_previewIdx + 1) % s_snapCount;
+                    if (!enter_screenshot_preview(next)) {
+                        render_screenshot_osd();
+                    }
+                    return;
+                }
+            }
+        }
+        return;
+    }
+
+    if (s_browserView == VIEW_SCREENSHOT) {
+        bool redrawSnap = false;
+        if (s_stateUiDirty) {
+            s_stateUiDirty = false;
+            scan_screenshots_dir();
+            redrawSnap = true;
+        }
+        fabgl::VirtualKeyItem item;
+        while (kb->virtualKeyAvailable() > 0) {
+            if (!kb->getNextVirtualKey(&item, 0)) {
+                break;
+            }
+            if (!item.down) {
+                continue;
+            }
+            if (item.vk == fabgl::VK_ESCAPE || item.vk == fabgl::VK_BACKSPACE) {
+                s_browserView = VIEW_MAIN_MENU;
+                snprintf(s_statusMsg, sizeof(s_statusMsg), "UP/DN:Move | ENTER:Open | F12:Close");
+                render_main_menu_osd();
+                return;
+            }
+            if (item.vk == fabgl::VK_UP || item.vk == fabgl::VK_KP_UP) {
+                if (s_snapSelIdx > 0) {
+                    --s_snapSelIdx;
+                    redrawSnap = true;
+                }
+            } else if (item.vk == fabgl::VK_DOWN || item.vk == fabgl::VK_KP_DOWN) {
+                if (s_snapSelIdx < s_snapCount) {
+                    ++s_snapSelIdx;
+                    redrawSnap = true;
+                }
+            } else if (item.vk == fabgl::VK_RETURN || item.vk == fabgl::VK_KP_ENTER ||
+                       item.vk == fabgl::VK_RIGHT || item.vk == fabgl::VK_KP_RIGHT) {
+                if (s_snapSelIdx == 0) {
+                    if (!s_sdMounted && !mount_sdcard()) {
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "SD card not mounted!");
+                        redrawSnap = true;
+                    } else if (s_stateReqOp == 0) {
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Saving screenshot...");
+                        s_stateReqOp = 4;
+                        redrawSnap   = true;
+                    }
+                } else {
+                    if (enter_screenshot_preview(s_snapSelIdx - 1)) {
+                        return;
+                    }
+                    redrawSnap = true;
+                }
+            }
+        }
+        if (redrawSnap) {
+            render_screenshot_osd();
+        }
+        return;
+    }
+
+    if (s_browserView == VIEW_CONFIG) {
+        bool redrawConfig = false;
+        if (s_vgaConfirmActive) {
+            const int64_t nowUs = esp_timer_get_time();
+            if (nowUs >= s_vgaConfirmDeadlineUs) {
+                s_use60HzVga       = s_vgaPrev60Hz;
+                s_vgaConfirmActive = false;
+                s_vgaLastSecShown  = -1;
+                apply_vga_mode_on_core1(s_use60HzVga);
+                snprintf(s_statusMsg, sizeof(s_statusMsg), "VGA timing reverted (timeout)");
+                redrawConfig = true;
+            } else {
+                const int secRem = (int)((s_vgaConfirmDeadlineUs - nowUs + 999999LL) / 1000000LL);
+                if (secRem != s_vgaLastSecShown) {
+                    s_vgaLastSecShown = secRem;
+                    redrawConfig = true;
+                }
+            }
+        }
+
+        fabgl::VirtualKeyItem item;
+        while (kb->virtualKeyAvailable() > 0) {
+            if (!kb->getNextVirtualKey(&item, 0)) {
+                break;
+            }
+            if (!item.down) {
+                continue;
+            }
+
+            if (s_vgaConfirmActive) {
+                if (item.vk == fabgl::VK_RETURN || item.vk == fabgl::VK_KP_ENTER) {
+                    s_vgaConfirmActive = false;
+                    s_vgaLastSecShown  = -1;
+                    save_preferences();
+                    snprintf(s_statusMsg, sizeof(s_statusMsg), "VGA timing saved -> %s",
+                             s_use60HzVga ? "60Hz" : "75Hz");
+                    redrawConfig = true;
+                } else if (item.vk == fabgl::VK_ESCAPE || item.vk == fabgl::VK_BACKSPACE ||
+                           item.vk == fabgl::VK_LEFT || item.vk == fabgl::VK_KP_LEFT ||
+                           item.vk == fabgl::VK_RIGHT || item.vk == fabgl::VK_KP_RIGHT ||
+                           item.vk == fabgl::VK_SPACE) {
+                    s_use60HzVga       = s_vgaPrev60Hz;
+                    s_vgaConfirmActive = false;
+                    s_vgaLastSecShown  = -1;
+                    apply_vga_mode_on_core1(s_use60HzVga);
+                    snprintf(s_statusMsg, sizeof(s_statusMsg), "VGA timing reverted");
+                    redrawConfig = true;
+                }
+                continue;
+            }
+
+            if (item.vk == fabgl::VK_ESCAPE || item.vk == fabgl::VK_BACKSPACE) {
+                s_browserView = VIEW_MAIN_MENU;
+                snprintf(s_statusMsg, sizeof(s_statusMsg), "UP/DN:Move | ENTER:Open | F12:Close");
+                render_main_menu_osd();
                 return;
             }
             if (item.vk == fabgl::VK_UP || item.vk == fabgl::VK_KP_UP) {
                 s_settingsIdx = (s_settingsIdx > 0) ? (s_settingsIdx - 1) : (SETTINGS_ITEM_COUNT - 1);
-                redrawSettings = true;
+                redrawConfig = true;
             } else if (item.vk == fabgl::VK_DOWN || item.vk == fabgl::VK_KP_DOWN) {
                 s_settingsIdx = (s_settingsIdx + 1) % SETTINGS_ITEM_COUNT;
-                redrawSettings = true;
+                redrawConfig = true;
             } else {
                 const bool goLeft = (item.vk == fabgl::VK_LEFT || item.vk == fabgl::VK_KP_LEFT);
                 const bool goRight = (item.vk == fabgl::VK_RIGHT || item.vk == fabgl::VK_KP_RIGHT ||
@@ -1759,14 +2487,23 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                         snprintf(s_statusMsg, sizeof(s_statusMsg), "Palette -> %s",
                                  c64_palette_name(s_videoPalette));
                         break;
-                    case 1: // SID Model (6581 / 8580)
+                    case 1: // VGA Timing (8-second auto-revert confirmation)
+                        s_vgaPrev60Hz          = s_use60HzVga;
+                        s_use60HzVga           = !s_use60HzVga;
+                        apply_vga_mode_on_core1(s_use60HzVga);
+                        s_vgaConfirmActive     = true;
+                        s_vgaConfirmDeadlineUs = esp_timer_get_time() + 8000000LL;
+                        s_vgaLastSecShown      = 8;
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Press ENTER within 8s to keep");
+                        break;
+                    case 2: // SID Model (6581 / 8580)
                         s_sidModel8580 = !s_sidModel8580;
                         c64_set_sid_model(s_sidModel8580);
                         save_preferences();
                         snprintf(s_statusMsg, sizeof(s_statusMsg), "SID Model -> %s",
                                  s_sidModel8580 ? "MOS8580" : "MOS6581");
                         break;
-                    case 2: { // Audio Volume (0..100%, step 10)
+                    case 3: { // Audio Volume (0..100%, step 10)
                         int v = (int)s_audioVolumePct + (step * 10);
                         if (v < 0) v = 100;
                         if (v > 100) v = 0;
@@ -1776,82 +2513,194 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                                  (unsigned)s_audioVolumePct);
                         break;
                     }
-                    case 3: // Audio Mute
+                    case 4: // Audio Mute
                         s_audioMuted = !s_audioMuted;
                         save_preferences();
                         snprintf(s_statusMsg, sizeof(s_statusMsg), "Audio Mute -> %s",
                                  s_audioMuted ? "ON" : "OFF");
                         break;
-                    case 4: // Warp Mode (non-persistent)
+                    case 5: // Warp Mode (non-persistent)
                         s_warpMode = !s_warpMode;
                         snprintf(s_statusMsg, sizeof(s_statusMsg), "Warp Mode -> %s",
                                  s_warpMode ? "ON" : "OFF");
                         break;
-                    case 5: // Mouse Port 1 mode
+                    case 6: // Keyboard layout IT/US
+                        s_useItalianLayout = !s_useItalianLayout;
+                        kb->setLayout(s_useItalianLayout ? &fabgl::ItalianLayout : &fabgl::USLayout);
+                        save_preferences();
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Keyboard -> %s",
+                                 s_useItalianLayout ? "Italian (IT)" : "US");
+                        break;
+                    case 7: // Joystick Port
+                        emu_SwapJoysticks(0);
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Joystick -> Port %d",
+                                 emu_SwapJoysticks(1));
+                        break;
+                    case 8: // Mouse Port 1 mode
                         s_mouseMode = (uint8_t)(((int)s_mouseMode + step + C64_MOUSE_MODE_COUNT) % C64_MOUSE_MODE_COUNT);
                         mouse_emu_set_mode(static_cast<C64MouseMode>(s_mouseMode));
                         save_preferences();
                         snprintf(s_statusMsg, sizeof(s_statusMsg), "Mouse Port 1 -> %s",
                                  mouse_emu_mode_name(static_cast<C64MouseMode>(s_mouseMode)));
                         break;
-                    case 6: // Input Mode (Reboot)
-                        s_useBleInput = !s_useBleInput;
-                        save_preferences();
-                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Input -> %s! Rebooting...",
-                                 s_useBleInput ? "BLE Wireless" : "PS/2");
-                        render_settings_osd();
-                        vTaskDelay(pdMS_TO_TICKS(800));
-                        esp_restart();
-                        return;
-                    case 7: // Keyboard layout IT/US
-                        s_useItalianLayout = !s_useItalianLayout;
-                        kb->setLayout(s_useItalianLayout ? &fabgl::ItalianLayout : &fabgl::USLayout);
-                        save_preferences();
-                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Keyboard layout -> %s",
-                                 s_useItalianLayout ? "Italian (IT)" : "US");
-                        break;
-                    case 8: // VGA 60Hz/75Hz
-                        s_use60HzVga = !s_use60HzVga;
-                        save_preferences();
-                        apply_vga_mode_on_core1(s_use60HzVga);
-                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Video -> %s",
-                                 s_use60HzVga ? "60Hz (320x240)" : "75Hz (320x200)");
-                        break;
-                    case 9: // Swap Joysticks
-                        emu_SwapJoysticks(0);
-                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Joystick -> Port %d",
-                                 emu_SwapJoysticks(1));
-                        break;
-                    case 10: // Serial Perf log
+                    case 9: // Serial Perf log
                         s_perfLogEnabled = !s_perfLogEnabled;
                         save_preferences();
-                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Serial Perf log -> %s",
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Serial Perf -> %s",
                                  s_perfLogEnabled ? "ON" : "OFF");
                         break;
                     default:
                         break;
                     }
-                    redrawSettings = true;
+                    redrawConfig = true;
                 }
             }
         }
-        if (redrawSettings) {
-            render_settings_osd();
+        if (redrawConfig) {
+            render_config_osd();
         }
         return;
     }
 
+    if (s_browserView == VIEW_BLUETOOTH) {
+        bool redrawBt = false;
+        if (s_useBleInput && fabgl::BLEHIDHost::connectedDevices() != s_lastBleConnCount) {
+            redrawBt = true;
+        }
+        fabgl::VirtualKeyItem item;
+        while (kb->virtualKeyAvailable() > 0) {
+            if (!kb->getNextVirtualKey(&item, 0)) {
+                break;
+            }
+            if (!item.down) {
+                continue;
+            }
+            if (s_btConfirmSwitch) {
+                if (item.vk == fabgl::VK_RETURN || item.vk == fabgl::VK_KP_ENTER) {
+                    s_useBleInput     = !s_useBleInput;
+                    s_btConfirmSwitch = false;
+                    save_preferences();
+                    snprintf(s_statusMsg, sizeof(s_statusMsg), "Input -> %s! Rebooting...",
+                             s_useBleInput ? "BLE Wireless" : "PS/2");
+                    render_bluetooth_osd();
+                    vTaskDelay(pdMS_TO_TICKS(800));
+                    esp_restart();
+                    return;
+                } else if (item.vk == fabgl::VK_ESCAPE || item.vk == fabgl::VK_BACKSPACE) {
+                    s_btConfirmSwitch = false;
+                    redrawBt = true;
+                }
+                continue;
+            }
+
+            if (item.vk == fabgl::VK_ESCAPE || item.vk == fabgl::VK_BACKSPACE) {
+                s_browserView = VIEW_MAIN_MENU;
+                snprintf(s_statusMsg, sizeof(s_statusMsg), "UP/DN:Move | ENTER:Open | F12:Close");
+                render_main_menu_osd();
+                return;
+            }
+            if (item.vk == fabgl::VK_UP || item.vk == fabgl::VK_KP_UP ||
+                item.vk == fabgl::VK_DOWN || item.vk == fabgl::VK_KP_DOWN) {
+                s_btMenuIdx = (s_btMenuIdx == 0) ? 1 : 0;
+                redrawBt = true;
+            } else if (item.vk == fabgl::VK_RETURN || item.vk == fabgl::VK_KP_ENTER) {
+                if (s_btMenuIdx == 0) {
+                    s_btConfirmSwitch = true;
+                    redrawBt = true;
+                } else {
+                    if (s_useBleInput) {
+                        fabgl::BLEHIDHost::forgetDevices();
+                        s_lastBleConnCount = 0;
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "BLE bonds cleared - pair now!");
+                    } else {
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "Switch to BLE mode first");
+                    }
+                    redrawBt = true;
+                }
+            }
+        }
+        if (redrawBt) {
+            render_bluetooth_osd();
+        }
+        return;
+    }
+
+    if (s_browserView == VIEW_SYSTEM) {
+        bool redrawSys = false;
+        fabgl::VirtualKeyItem item;
+        while (kb->virtualKeyAvailable() > 0) {
+            if (!kb->getNextVirtualKey(&item, 0)) {
+                break;
+            }
+            if (!item.down) {
+                continue;
+            }
+            if (s_sysConfirmReboot) {
+                if (item.vk == fabgl::VK_RETURN || item.vk == fabgl::VK_KP_ENTER) {
+                    s_sysConfirmReboot = false;
+                    snprintf(s_statusMsg, sizeof(s_statusMsg), "Rebooting ESP32...");
+                    render_system_osd();
+                    vTaskDelay(pdMS_TO_TICKS(500));
+                    esp_restart();
+                    return;
+                } else if (item.vk == fabgl::VK_ESCAPE || item.vk == fabgl::VK_BACKSPACE) {
+                    s_sysConfirmReboot = false;
+                    redrawSys = true;
+                }
+                continue;
+            }
+
+            if (item.vk == fabgl::VK_ESCAPE || item.vk == fabgl::VK_BACKSPACE) {
+                s_browserView = VIEW_MAIN_MENU;
+                snprintf(s_statusMsg, sizeof(s_statusMsg), "UP/DN:Move | ENTER:Open | F12:Close");
+                render_main_menu_osd();
+                return;
+            }
+            if (item.vk == fabgl::VK_UP || item.vk == fabgl::VK_KP_UP) {
+                s_sysMenuIdx = (s_sysMenuIdx > 0) ? (s_sysMenuIdx - 1) : 2;
+                redrawSys = true;
+            } else if (item.vk == fabgl::VK_DOWN || item.vk == fabgl::VK_KP_DOWN) {
+                s_sysMenuIdx = (s_sysMenuIdx + 1) % 3;
+                redrawSys = true;
+            } else if (item.vk == fabgl::VK_RETURN || item.vk == fabgl::VK_KP_ENTER) {
+                if (s_sysMenuIdx == 0) { // Cold Reset C64
+                    s_hasPendingPrg    = false;
+                    s_coldResetPending = true;
+                    s_browserView      = VIEW_MAIN_MENU;
+                    s_osdVisible       = false;
+                    kb->emptyVirtualKeyQueue();
+                    return;
+                } else if (s_sysMenuIdx == 1) { // Eject Cartridge
+                    if (cart_is_loaded()) {
+                        cart_unload();
+                        s_hasPendingPrg    = false;
+                        s_coldResetPending = true;
+                        s_browserView      = VIEW_MAIN_MENU;
+                        s_osdVisible       = false;
+                        kb->emptyVirtualKeyQueue();
+                        return;
+                    } else {
+                        snprintf(s_statusMsg, sizeof(s_statusMsg), "No cartridge currently loaded");
+                        redrawSys = true;
+                    }
+                } else { // Reboot ESP32
+                    s_sysConfirmReboot = true;
+                    redrawSys = true;
+                }
+            }
+        }
+        if (redrawSys) {
+            render_system_osd();
+        }
+        return;
+    }
+
+    /* SD Card Explorer (VIEW_SD_DIR / VIEW_DISK / VIEW_T64) — zero F1..F11 direct shortcuts */
     fabgl::VirtualKeyItem item;
     bool needRedraw = false;
     if (s_stateUiDirty) {
         s_stateUiDirty = false;
         needRedraw     = true;
-    }
-    if (s_useBleInput) {
-        const int bleDev = fabgl::BLEHIDHost::connectedDevices();
-        if (bleDev != s_lastBleConnCount) {
-            needRedraw = true;
-        }
     }
 
     while (kb->virtualKeyAvailable() > 0) {
@@ -1864,58 +2713,10 @@ static void handle_osd_input(fabgl::Keyboard * kb)
 
         switch (item.vk) {
             case fabgl::VK_ESCAPE:
-                s_osdVisible = false;
-                kb->emptyVirtualKeyQueue();
+                s_browserView = VIEW_MAIN_MENU;
+                snprintf(s_statusMsg, sizeof(s_statusMsg), "UP/DN:Move | ENTER:Open | F12:Close");
+                render_main_menu_osd();
                 return;
-
-            case fabgl::VK_F1:
-                if (!s_sdMounted && !mount_sdcard()) {
-                    snprintf(s_statusMsg, sizeof(s_statusMsg), "SD card not mounted!");
-                    needRedraw = true;
-                } else if (s_stateReqOp == 0) {
-                    snprintf(s_statusMsg, sizeof(s_statusMsg), "Saving screenshot...");
-                    s_stateReqOp = 4;
-                    needRedraw   = true;
-                }
-                break;
-
-            case fabgl::VK_F2:
-                s_browserView = VIEW_SETTINGS;
-                snprintf(s_statusMsg, sizeof(s_statusMsg), "LEFT/RIGHT/ENTER to change option");
-                render_settings_osd();
-                return;
-
-            case fabgl::VK_F3:
-                if (!s_sdMounted && !mount_sdcard()) {
-                    snprintf(s_statusMsg, sizeof(s_statusMsg), "SD card not mounted!");
-                    needRedraw = true;
-                    break;
-                }
-                s_browserView = VIEW_STATES;
-                snprintf(s_statusMsg, sizeof(s_statusMsg), "Select slot & press S/L/DEL");
-                render_states_osd();
-                return;
-
-            case fabgl::VK_F4:
-                s_useBleInput = !s_useBleInput;
-                save_preferences();
-                snprintf(s_statusMsg, sizeof(s_statusMsg), "Input -> %s! Rebooting...",
-                         s_useBleInput ? "BLE Wireless" : "PS/2");
-                render_osd_menu();
-                vTaskDelay(pdMS_TO_TICKS(800));
-                esp_restart();
-                return;
-
-            case fabgl::VK_F5:
-                if (s_useBleInput) {
-                    fabgl::BLEHIDHost::forgetDevices();
-                    s_lastBleConnCount = 0;
-                    snprintf(s_statusMsg, sizeof(s_statusMsg), "BLE devices cleared - pair now!");
-                } else {
-                    snprintf(s_statusMsg, sizeof(s_statusMsg), "F5:Unpair only in BLE mode (F4)");
-                }
-                needRedraw = true;
-                break;
 
             case fabgl::VK_UP:
             case fabgl::VK_KP_UP:
@@ -1952,64 +2753,6 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                 }
                 break;
 
-            case fabgl::VK_F6:
-                if (!s_sdMounted && !mount_sdcard()) {
-                    snprintf(s_statusMsg, sizeof(s_statusMsg), "SD card not mounted!");
-                    needRedraw = true;
-                    break;
-                }
-                disk_cache_clear();
-                s_browserView = VIEW_WIFI;
-                wifi_fileman_start(s_curDir, false);
-                {
-                    WifiFilemanStatus wst;
-                    wifi_fileman_get_status(&wst);
-                    render_wifi_osd(wst);
-                }
-                return;
-
-            case fabgl::VK_F7:
-                if (cart_is_loaded()) {
-                    cart_unload();
-                    s_hasPendingPrg    = false;
-                    s_coldResetPending = true;
-                    s_osdVisible       = false;
-                    kb->emptyVirtualKeyQueue();
-                    return;
-                }
-                break;
-
-            case fabgl::VK_F8:
-                s_perfLogEnabled = !s_perfLogEnabled;
-                save_preferences();
-                snprintf(s_statusMsg, sizeof(s_statusMsg), "Perf log: %s",
-                         s_perfLogEnabled ? "ON" : "OFF");
-                needRedraw = true;
-                break;
-
-            case fabgl::VK_F9:
-                s_useItalianLayout = !s_useItalianLayout;
-                kb->setLayout(s_useItalianLayout ? &fabgl::ItalianLayout : &fabgl::USLayout);
-                save_preferences();
-                snprintf(s_statusMsg, sizeof(s_statusMsg), "Keyboard layout: %s",
-                         s_useItalianLayout ? "Italian (IT)" : "US");
-                needRedraw = true;
-                break;
-
-            case fabgl::VK_F10:
-                s_use60HzVga = !s_use60HzVga;
-                save_preferences();
-                apply_vga_mode_on_core1(s_use60HzVga);
-                snprintf(s_statusMsg, sizeof(s_statusMsg), "Video: %s",
-                         s_use60HzVga ? "320x240@60Hz (320x200)" : "320x200@75Hz");
-                needRedraw = true;
-                break;
-
-            case fabgl::VK_F11:
-                emu_SwapJoysticks(0);
-                needRedraw = true;
-                break;
-
             case fabgl::VK_BACKSPACE:
                 if (s_browserView != VIEW_SD_DIR) {
                     scan_sd_directory();
@@ -2018,6 +2761,11 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                     ascend_sd_cur_dir();
                     scan_sd_directory();
                     needRedraw = true;
+                } else {
+                    s_browserView = VIEW_MAIN_MENU;
+                    snprintf(s_statusMsg, sizeof(s_statusMsg), "UP/DN:Move | ENTER:Open | F12:Close");
+                    render_main_menu_osd();
+                    return;
                 }
                 break;
 
@@ -2040,6 +2788,7 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                         cart_unload();
                         s_hasPendingPrg    = false;
                         s_coldResetPending = true;
+                        s_browserView      = VIEW_MAIN_MENU;
                         s_osdVisible       = false;
                         kb->emptyVirtualKeyQueue();
                         return;
@@ -2072,7 +2821,8 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                         s_mountedT64[0] = '\0';
                         disk_cache_clear();
                         if (stage_prg_from_file(fullPath)) {
-                            s_osdVisible = false;
+                            s_browserView = VIEW_MAIN_MENU;
+                            s_osdVisible  = false;
                             kb->emptyVirtualKeyQueue();
                             return;
                         }
@@ -2081,7 +2831,8 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                     } else if (sel.kind == ENTRY_D64_PRG) {
                         snprintf(s_selectedFile, sizeof(s_selectedFile), "%s", sel.name);
                         if (stage_prg_from_d64(s_mountedD64, sel.d64Track, sel.d64Sector)) {
-                            s_osdVisible = false;
+                            s_browserView = VIEW_MAIN_MENU;
+                            s_osdVisible  = false;
                             kb->emptyVirtualKeyQueue();
                             return;
                         }
@@ -2090,7 +2841,8 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                     } else if (sel.kind == ENTRY_T64_PRG) {
                         snprintf(s_selectedFile, sizeof(s_selectedFile), "%s", sel.name);
                         if (stage_prg_from_t64(s_mountedT64, sel.t64Offset, sel.t64LoadAddr, sel.t64Len)) {
-                            s_osdVisible = false;
+                            s_browserView = VIEW_MAIN_MENU;
+                            s_osdVisible  = false;
                             kb->emptyVirtualKeyQueue();
                             return;
                         }
@@ -2107,6 +2859,7 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                             disk_cache_clear();
                             s_hasPendingPrg    = false;
                             s_coldResetPending = true;
+                            s_browserView      = VIEW_MAIN_MENU;
                             s_osdVisible       = false;
                             kb->emptyVirtualKeyQueue();
                             return;
@@ -2136,9 +2889,22 @@ static inline void pack_line_to_sram(int line, const uint8_t * src)
     if (line < 0 || line >= C64_VGA_HEIGHT || !s_packedScanlines || !src) {
         return;
     }
-    uint16_t * dst16 = reinterpret_cast<uint16_t *>(s_packedScanlines + line * C64_PACKED_STRIDE);
-    if ((reinterpret_cast<uintptr_t>(src) & 3u) == 0) {
+    uint8_t * const dstBytes = s_packedScanlines + line * C64_PACKED_STRIDE;
+    if (((reinterpret_cast<uintptr_t>(src) | reinterpret_cast<uintptr_t>(dstBytes)) & 3u) == 0) {
         const uint32_t * src32 = reinterpret_cast<const uint32_t *>(src);
+        uint32_t *       dst32 = reinterpret_cast<uint32_t *>(dstBytes);
+        for (int i = 0; i < (C64_VGA_WIDTH / 8); ++i) {
+            const uint32_t idxA = src32[i * 2];
+            const uint32_t idxB = src32[i * 2 + 1];
+            const uint32_t lo16 = (idxA & 0x0Fu) | ((idxA >> 4) & 0xF0u) |
+                                  ((idxA >> 8) & 0x0F00u) | ((idxA >> 12) & 0xF000u);
+            const uint32_t hi16 = (idxB & 0x0Fu) | ((idxB >> 4) & 0xF0u) |
+                                  ((idxB >> 8) & 0x0F00u) | ((idxB >> 12) & 0xF000u);
+            dst32[i] = lo16 | (hi16 << 16);
+        }
+    } else if ((reinterpret_cast<uintptr_t>(src) & 3u) == 0) {
+        const uint32_t * src32 = reinterpret_cast<const uint32_t *>(src);
+        uint16_t *       dst16 = reinterpret_cast<uint16_t *>(dstBytes);
         for (int i = 0; i < (C64_VGA_WIDTH / 4); ++i) {
             const uint32_t idx4 = src32[i];
             const uint32_t b0   = (idx4 & 0x0Fu) | ((idx4 >> 4) & 0xF0u);
@@ -2146,9 +2912,8 @@ static inline void pack_line_to_sram(int line, const uint8_t * src)
             dst16[i]            = (uint16_t)(b0 | (b1 << 8));
         }
     } else {
-        uint8_t * dst8 = reinterpret_cast<uint8_t *>(dst16);
         for (int x = 0, j = 0; x < C64_VGA_WIDTH; x += 2, ++j) {
-            dst8[j] = (uint8_t)((src[x] & 0x0Fu) | ((src[x + 1] & 0x0Fu) << 4));
+            dstBytes[j] = (uint8_t)((src[x] & 0x0Fu) | ((src[x + 1] & 0x0Fu) << 4));
         }
     }
 }
@@ -2220,7 +2985,7 @@ void c64_bridge_init(void)
 
     if (s_useBleInput) {
         fabgl::PS2Controller::setBluetoothInput(true);
-        ESP_LOGI(TAG, "C64 Wireless Mode (BLE HID) active: put BLE keyboard/mouse in pairing mode (revert: F4 in OSD, hold IO0 at boot, or create /sdcard/c64/ps2.txt)");
+        ESP_LOGI(TAG, "C64 Wireless Mode (BLE HID) active: put BLE keyboard/mouse in pairing mode (revert: F12->Bluetooth, hold IO0 at boot, or create /sdcard/c64/ps2.txt)");
     } else {
         fabgl::PS2Controller::setBluetoothInput(false);
         esp_err_t btRel = esp_bt_mem_release(ESP_BT_MODE_BTDM);
@@ -2232,6 +2997,9 @@ void c64_bridge_init(void)
     s_ps2Controller.begin(fabgl::PS2Preset::KeyboardPort0_MousePort1, fabgl::KbdMode::CreateVirtualKeysQueue);
     if (s_ps2Controller.keyboard()) {
         s_ps2Controller.keyboard()->setLayout(s_useItalianLayout ? &fabgl::ItalianLayout : &fabgl::USLayout);
+    }
+    if (!s_useBleInput && s_ps2Controller.mouse() && s_ps2Controller.mouse()->isMouseAvailable()) {
+        s_ps2Controller.mouse()->setSampleRate(40);
     }
 
     /* 4. Audio: DAC Continuous mono ONLY on GPIO 25 (DAC_CHANNEL_MASK_CH0) @ 22050 Hz — I2S0 ISR on Core 0 */
@@ -2371,7 +3139,7 @@ void c64_bridge_pace_frame(void)
         return;
     }
 
-    if (s_nextFrameUs == 0 || (now - s_nextFrameUs) > 100000) {
+    if (s_nextFrameUs == 0 || (now - s_nextFrameUs) > 60000) {
         s_nextFrameUs     = now + PAL_FRAME_US;
         s_lastWorkStartUs = esp_timer_get_time();
         return;
@@ -2395,24 +3163,36 @@ void c64_bridge_set_menu_open(bool open)
     }
     if (open) {
         memset(s_kbdMatrixPAtoPB, 0, sizeof(s_kbdMatrixPAtoPB));
-        s_joyMask = 0;
+        s_joyMask          = 0;
         mouse_emu_reset();
-        if (s_browserView == VIEW_DISK && s_mountedD64[0] != '\0') {
-            scan_d64_image(s_mountedD64);
-        } else if (s_browserView == VIEW_T64 && s_mountedT64[0] != '\0') {
-            scan_t64_image(s_mountedT64);
-        } else {
-            scan_sd_directory();
-        }
-        render_osd_menu();
+        s_stateActionMode  = false;
+        s_vgaConfirmActive = false;
+        s_vgaLastSecShown  = -1;
+        s_btConfirmSwitch  = false;
+        s_sysConfirmReboot = false;
+        s_browserView      = VIEW_MAIN_MENU;
+        snprintf(s_statusMsg, sizeof(s_statusMsg), "UP/DN:Move | ENTER:Open | F12:Close");
+        render_main_menu_osd();
         s_osdVisible = true;
     } else {
+        if (s_vgaConfirmActive) {
+            s_use60HzVga       = s_vgaPrev60Hz;
+            s_vgaConfirmActive = false;
+            s_vgaLastSecShown  = -1;
+            apply_vga_mode_on_core1(s_use60HzVga);
+        }
+        if (s_previewActive || s_previewBackup) {
+            exit_screenshot_preview(false);
+        }
         if (wifi_fileman_is_active() || s_browserView == VIEW_WIFI) {
             wifi_fileman_stop();
             disk_cache_clear();
-            s_browserView = VIEW_SD_DIR;
         }
-        s_osdVisible = false;
+        s_stateActionMode  = false;
+        s_btConfirmSwitch  = false;
+        s_sysConfirmReboot = false;
+        s_browserView      = VIEW_MAIN_MENU;
+        s_osdVisible       = false;
     }
 }
 
@@ -2425,7 +3205,8 @@ void c64_bridge_poll_input(void)
 {
     fabgl::Mouse * mouse = fabgl::PS2Controller::mouse();
     if (mouse) {
-        while (mouse->deltaAvailable()) {
+        int drained = 0;
+        while (drained < 4 && mouse->deltaAvailable()) {
             fabgl::MouseDelta d;
             if (!mouse->getNextDelta(&d, 0)) {
                 break;
@@ -2433,6 +3214,7 @@ void c64_bridge_poll_input(void)
             if (!s_osdVisible) {
                 mouse_emu_update(d.deltaX, d.deltaY, d.buttons.left != 0, d.buttons.right != 0);
             }
+            ++drained;
         }
         if (!s_osdVisible) {
             mouse_emu_tick();
@@ -2618,7 +3400,7 @@ void c64_bridge_service_state_ops(void)
                 if (kb) {
                     kb->emptyVirtualKeyQueue();
                 }
-                s_browserView = VIEW_SD_DIR;
+                s_browserView = VIEW_MAIN_MENU;
                 s_osdVisible  = false;
             } else {
                 s_stateUiDirty = true;

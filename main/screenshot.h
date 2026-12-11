@@ -24,6 +24,15 @@ bool screenshot_save_bmp4(const char *    outPath,
                           uint16_t        height,
                           uint8_t         paletteId);
 
+/* Load a 4-bit uncompressed indexed BMP created by screenshot_save_bmp4() back into
+ * a packed 4-bit nibble framebuffer (low nibble = left pixel, high nibble = right pixel)
+ * and optionally extracts its 16 RGB888 palette entries. */
+bool screenshot_load_bmp4(const char * inPath,
+                          uint8_t *    outPackedScanlines,
+                          uint16_t     expectedWidth,
+                          uint16_t     expectedHeight,
+                          uint8_t      outPaletteRGB888[16][3]);
+
 #ifdef __cplusplus
 }
 #endif

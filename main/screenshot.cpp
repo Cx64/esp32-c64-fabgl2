@@ -8,6 +8,20 @@
 
 namespace {
 
+static uint16_t get_le16(const uint8_t * src)
+{
+    return static_cast<uint16_t>(src[0]) |
+           (static_cast<uint16_t>(src[1]) << 8);
+}
+
+static uint32_t get_le32(const uint8_t * src)
+{
+    return static_cast<uint32_t>(src[0]) |
+           (static_cast<uint32_t>(src[1]) << 8) |
+           (static_cast<uint32_t>(src[2]) << 16) |
+           (static_cast<uint32_t>(src[3]) << 24);
+}
+
 static void put_le16(uint8_t * dst, uint16_t v)
 {
     dst[0] = static_cast<uint8_t>(v & 0xFFu);
@@ -172,6 +186,108 @@ bool screenshot_save_bmp4(const char *    outPath,
     if (fclose(f) != 0) {
         ok = false;
     }
+    return ok;
+}
+
+bool screenshot_load_bmp4(const char * inPath,
+                          uint8_t *    outPackedScanlines,
+                          uint16_t     expectedWidth,
+                          uint16_t     expectedHeight,
+                          uint8_t      outPaletteRGB888[16][3])
+{
+    if (!inPath || inPath[0] == '\0' || !outPackedScanlines) {
+        return false;
+    }
+    if (expectedWidth == 0 || (expectedWidth % 2u) != 0 || expectedWidth > 640u ||
+        expectedHeight == 0 || expectedHeight > 480u) {
+        return false;
+    }
+
+    FILE * f = fopen(inPath, "rb");
+    if (!f) {
+        return false;
+    }
+
+    uint8_t hdr[54];
+    if (fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr)) {
+        fclose(f);
+        return false;
+    }
+    if (hdr[0] != 'B' || hdr[1] != 'M') {
+        fclose(f);
+        return false;
+    }
+
+    const uint32_t bfOffBits  = get_le32(&hdr[10]);
+    const uint32_t biSize     = get_le32(&hdr[14]);
+    const int32_t  biWidth    = static_cast<int32_t>(get_le32(&hdr[18]));
+    const int32_t  biHeight   = static_cast<int32_t>(get_le32(&hdr[22]));
+    const uint16_t biPlanes   = get_le16(&hdr[26]);
+    const uint16_t biBitCount = get_le16(&hdr[28]);
+    const uint32_t biComp     = get_le32(&hdr[30]);
+    const uint32_t biClrUsed  = get_le32(&hdr[46]);
+
+    const bool topDown = (biHeight < 0);
+    const uint32_t absHeight = topDown ? static_cast<uint32_t>(-static_cast<int64_t>(biHeight))
+                                       : static_cast<uint32_t>(biHeight);
+
+    if (biSize < 40u ||
+        biWidth != static_cast<int32_t>(expectedWidth) ||
+        absHeight != static_cast<uint32_t>(expectedHeight) ||
+        biPlanes != 1u ||
+        biBitCount != 4u ||
+        biComp != 0u ||
+        bfOffBits < (14u + biSize)) {
+        fclose(f);
+        return false;
+    }
+
+    if (outPaletteRGB888) {
+        for (uint8_t c = 0; c < 16u; ++c) {
+            c64_palette_get_rgb888(C64_PAL_COLODORE, c,
+                                   &outPaletteRGB888[c][0],
+                                   &outPaletteRGB888[c][1],
+                                   &outPaletteRGB888[c][2]);
+        }
+        uint32_t palEntries = (biClrUsed > 0u && biClrUsed <= 16u) ? biClrUsed : 16u;
+        if (fseek(f, static_cast<long>(14u + biSize), SEEK_SET) == 0) {
+            uint8_t bgra[16 * 4];
+            if (fread(bgra, 1, palEntries * 4u, f) == palEntries * 4u) {
+                for (uint32_t c = 0; c < palEntries; ++c) {
+                    outPaletteRGB888[c][0] = bgra[c * 4u + 2u];
+                    outPaletteRGB888[c][1] = bgra[c * 4u + 1u];
+                    outPaletteRGB888[c][2] = bgra[c * 4u + 0u];
+                }
+            }
+        }
+    }
+
+    if (fseek(f, static_cast<long>(bfOffBits), SEEK_SET) != 0) {
+        fclose(f);
+        return false;
+    }
+
+    const uint32_t packedStride = static_cast<uint32_t>(expectedWidth) / 2u;
+    const uint32_t bmpRowStride = (packedStride + 3u) & ~3u;
+    uint8_t rowBuf[324];
+    bool ok = true;
+
+    for (uint32_t r = 0; r < static_cast<uint32_t>(expectedHeight); ++r) {
+        if (fread(rowBuf, 1, bmpRowStride, f) != bmpRowStride) {
+            ok = false;
+            break;
+        }
+        const uint32_t dstY = topDown ? r : (static_cast<uint32_t>(expectedHeight) - 1u - r);
+        uint8_t * dstRow = outPackedScanlines + static_cast<size_t>(dstY) * packedStride;
+        for (uint32_t j = 0; j < packedStride; ++j) {
+            const uint8_t b = rowBuf[j];
+            /* BMP stores high nibble = left px, low nibble = right px;
+             * packed SRAM stores low nibble = left px, high nibble = right px. */
+            dstRow[j] = static_cast<uint8_t>(((b >> 4) & 0x0Fu) | ((b & 0x0Fu) << 4));
+        }
+    }
+
+    fclose(f);
     return ok;
 }
 
