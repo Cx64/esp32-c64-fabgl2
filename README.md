@@ -192,12 +192,48 @@ This project is licensed under the **GNU General Public License v3.0** — see [
 
 Press **`F12`** anytime during emulation to open the unified **Main Menu** hub and configure storage, save states, screenshots, video/audio/input options, Wi-Fi transfers, Bluetooth LE HID pairing, and system control—all rendered flicker-free on hardware (`800×600` nearest-neighbor captures from `/sdcard/c64/screenshots/`):
 
-| | |
-| :---: | :---: |
-| ![F12 OSD Main Menu Hub](images/osd_main_menu.png)<br>**Main Menu (`F12`)**: Central hub with active game/cartridge banner, 7 submenus, and live VGA/palette/SID/layout/joystick summary bar | ![SD Card Explorer](images/osd_sd_explorer.png)<br>**SD Card Explorer**: Hierarchical browser inside `/sdcard/c64` supporting `.prg`, `.crt`, `.d64` (1541), `.d81` (1581), and `.t64` containers |
-| ![Save States Manager](images/osd_save_states.png)<br>**Save States**: 4 per-game MicroSD snapshot slots (`/sdcard/c64/saves/`) with CRC32 validation, inline Load/Save/Delete, and `LAlt+F5`/`F9` hotkeys | ![Screenshot Gallery & Capture](images/osd_screenshots.png)<br>**Screenshot Gallery**: Capture 4-bit `.bmp` frames or open saved screenshots fullscreen with their original 16-color palette |
-| ![Configuration Menu](images/osd_configuration.png)<br>**Configuration**: Real-time Video Palette (5 presets), VGA Timing (`60Hz`/`75Hz` with 8s safety revert), `6581`/`8580` SID, Volume/Mute, Warp, `IT`/`US` map, Joystick & Mouse Port 1 (`1351`/`Paddle`/`JOY1`/`JOY2`) | ![Wi-Fi Web File Manager](images/osd_wifi_fileman.png)<br>**Wi-Fi File Manager**: On-demand Core-0 HTTP server (`Auto STA/AP`) to upload, download, rename, and organize `/sdcard/c64` from any browser with zero overhead when closed |
-| ![Bluetooth & PS/2 Input Settings](images/osd_bluetooth.png)<br>**Bluetooth (BLE) & Input**: Switch between wired PS/2 (ULP FSM) and NimBLE BLE HID keyboards/mice with reboot confirmation and bond management | ![System Control](images/osd_system.png)<br>**System Control**: Inspect active game/cartridge/firmware info and trigger C64 Cold Reset, CRT Eject, or ESP32 Reboot |
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="images/osd_main_menu.png" alt="F12 OSD Main Menu Hub" width="400"><br>
+      <strong>Main Menu (<code>F12</code>)</strong>: Central hub with active game/cartridge banner, 7 submenus, and live VGA/palette/SID/layout/joystick summary bar
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="images/osd_sd_explorer.png" alt="SD Card Explorer" width="400"><br>
+      <strong>SD Card Explorer</strong>: Hierarchical browser inside <code>/sdcard/c64</code> supporting <code>.prg</code>, <code>.crt</code>, <code>.d64</code> (1541), <code>.d81</code> (1581), and <code>.t64</code> containers
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="images/osd_save_states.png" alt="Save States Manager" width="400"><br>
+      <strong>Save States</strong>: 4 per-game MicroSD snapshot slots (<code>/sdcard/c64/saves/</code>) with CRC32 validation, inline Load/Save/Delete, and <code>LAlt+F5</code>/<code>F9</code> hotkeys
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="images/osd_screenshots.png" alt="Screenshot Gallery &amp; Capture" width="400"><br>
+      <strong>Screenshot Gallery</strong>: Capture 4-bit <code>.bmp</code> frames or open saved screenshots fullscreen with their original 16-color palette
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="images/osd_configuration.png" alt="Configuration Menu" width="400"><br>
+      <strong>Configuration</strong>: Real-time Video Palette (5 presets), VGA Timing (<code>60Hz</code>/<code>75Hz</code> with 8s safety revert), <code>6581</code>/<code>8580</code> SID, Volume/Mute, Warp, <code>IT</code>/<code>US</code> map, Joystick &amp; Mouse Port 1 (<code>1351</code>/<code>Paddle</code>/<code>JOY1</code>/<code>JOY2</code>)
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="images/osd_wifi_fileman.png" alt="Wi-Fi Web File Manager" width="400"><br>
+      <strong>Wi-Fi File Manager</strong>: On-demand Core-0 HTTP server (<code>Auto STA/AP</code>) to upload, download, rename, and organize <code>/sdcard/c64</code> from any browser with zero overhead when closed
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="images/osd_bluetooth.png" alt="Bluetooth &amp; PS/2 Input Settings" width="400"><br>
+      <strong>Bluetooth (BLE) &amp; Input</strong>: Switch between wired PS/2 (ULP FSM) and NimBLE BLE HID keyboards/mice with reboot confirmation and bond management
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="images/osd_system.png" alt="System Control" width="400"><br>
+      <strong>System Control</strong>: Inspect active game/cartridge/firmware info and trigger C64 Cold Reset, CRT Eject, or ESP32 Reboot
+    </td>
+  </tr>
+</table>
 
 ## Hardware & Screenshots Gallery
 
