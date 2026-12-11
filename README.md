@@ -252,22 +252,28 @@ Press **`F12`** anytime during emulation to open the unified **Main Menu** hub a
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="images/desk_setup_basic_v2.jpg" alt="Desk setup running C64 BASIC V2" width="400"><br>
+      <img src="images/desk_setup_basic_v2.png" alt="Desk setup running C64 BASIC V2" width="400"><br>
       <em>Full setup running Commodore 64 BASIC V2 (<code>38911 BASIC BYTES FREE</code>)</em>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="images/turrican2_gameplay.jpg" alt="Turrican II gameplay" width="400"><br>
+      <img src="images/turrican2_gameplay.png" alt="Turrican II gameplay" width="400"><br>
       <em>Turrican II running from <code>.d81</code> (<code>50.1 Hz</code> PAL, sprites &amp; HUD)</em>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="images/hardware_ttgo_vga32_closeup.jpg" alt="TTGO VGA32 hardware closeup" width="400"><br>
+      <img src="images/hardware_ttgo_vga32_closeup.png" alt="TTGO VGA32 hardware closeup" width="400"><br>
       <em>LilyGO TTGO VGA32 in its custom LEGO brick enclosure with PS/2 keyboard, VGA, GPIO 25 audio, and USB power</em>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="images/hardware_vga_hdmi_wiring.jpg" alt="VGA-to-HDMI wiring setup" width="400"><br>
+      <img src="images/hardware_vga_hdmi_wiring.png" alt="VGA-to-HDMI wiring setup" width="400"><br>
       <em>Wiring detail with VGA-to-HDMI adapter, audio jack, and USB power bank</em>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center" valign="top">
+      <img src="images/esp32_bt_devices.png" alt="C64 Wireless Mode with BLE keyboard and BLE mouse connected" width="640"><br>
+      <em>C64 Wireless Mode (<code>v0.16</code>): TTGO VGA32 in LEGO case connected simultaneously to a BLE HID keyboard and BLE mouse (<code>2 connected</code>)</em>
     </td>
   </tr>
 </table>
