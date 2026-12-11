@@ -239,8 +239,35 @@ Press **`F12`** anytime during emulation to open the unified **Main Menu** hub a
 
 > **Yes, that's a LEGO case!** The white enclosure housing the LilyGO TTGO VGA32 is 100% custom-built out of LEGO bricks—complete with a hinged side flap for quick access to the audio and USB power ports. Truly *brick-solid* retro hardware!
 
-| | |
-| :---: | :---: |
-| ![Desk setup running C64 BASIC V2](images/desk_setup_basic_v2.jpg)<br>*Full setup running Commodore 64 BASIC V2 (`38911 BASIC BYTES FREE`)* | ![OSD SD browser](images/osd_sd_browser.jpg)<br>*`F12` OSD file selector browsing `.prg`, `.d64`, and `.d81` images on `/sdcard/c64`* |
-| ![OSD D81 contents](images/osd_d81_contents.jpg)<br>*Browsing inside a Commodore 1581 `.d81` image (35 `PRG` entries)* | ![Turrican II gameplay](images/turrican2_gameplay.jpg)<br>*Turrican II running from `.d81` (`50.1 Hz` PAL, sprites & HUD)* |
-| ![TTGO VGA32 hardware closeup](images/hardware_ttgo_vga32_closeup.jpg)<br>*LilyGO TTGO VGA32 in its custom LEGO brick enclosure with PS/2 keyboard, VGA, GPIO 25 audio, and USB power* | ![VGA-to-HDMI wiring setup](images/hardware_vga_hdmi_wiring.jpg)<br>*Wiring detail with VGA-to-HDMI adapter, audio jack, and USB power bank* |
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="images/ttgo_vga32_top.png" alt="LilyGO TTGO VGA32 v1.4 top view" width="400"><br>
+      <em>LilyGO TTGO VGA32 v1.4 top view: ESP32-PICO, MicroSD slot, Micro-USB, 3.5 mm audio, VGA, and PS/2 ports</em>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="images/ttgo_vga32_bottom.png" alt="LilyGO TTGO VGA32 v1.4 bottom view" width="400"><br>
+      <em>LilyGO TTGO VGA32 v1.4 bottom view with VGA, PS/2, and expansion GPIO pinout silkscreen</em>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="images/desk_setup_basic_v2.jpg" alt="Desk setup running C64 BASIC V2" width="400"><br>
+      <em>Full setup running Commodore 64 BASIC V2 (<code>38911 BASIC BYTES FREE</code>)</em>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="images/turrican2_gameplay.jpg" alt="Turrican II gameplay" width="400"><br>
+      <em>Turrican II running from <code>.d81</code> (<code>50.1 Hz</code> PAL, sprites &amp; HUD)</em>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="images/hardware_ttgo_vga32_closeup.jpg" alt="TTGO VGA32 hardware closeup" width="400"><br>
+      <em>LilyGO TTGO VGA32 in its custom LEGO brick enclosure with PS/2 keyboard, VGA, GPIO 25 audio, and USB power</em>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="images/hardware_vga_hdmi_wiring.jpg" alt="VGA-to-HDMI wiring setup" width="400"><br>
+      <em>Wiring detail with VGA-to-HDMI adapter, audio jack, and USB power bank</em>
+    </td>
+  </tr>
+</table>
