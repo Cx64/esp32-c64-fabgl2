@@ -33,6 +33,12 @@ static constexpr int64_t      STA_TIMEOUT_US    = 10000000LL; // 10 seconds
 static constexpr int          STA_MAX_RETRIES   = 3;
 static constexpr size_t       IO_CHUNK_SIZE     = 4096;
 
+static void * wifi_psram_malloc(size_t sz)
+{
+    void * p = heap_caps_malloc(sz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return p ? p : malloc(sz);
+}
+
 static SemaphoreHandle_t  s_statusMutex      = nullptr;
 static WifiFilemanStatus  s_status           = {};
 static bool               s_netifInitialized = false;
@@ -316,7 +322,7 @@ static bool get_query_param(httpd_req_t * req, const char * key, char * out, siz
     const size_t qLen = httpd_req_get_url_query_len(req);
     if (qLen == 0 || qLen >= 1024) return false;
 
-    char * qBuf = static_cast<char *>(malloc(qLen + 1));
+    char * qBuf = static_cast<char *>(wifi_psram_malloc(qLen + 1));
     if (!qBuf) return false;
     bool ok = false;
     if (httpd_req_get_url_query_str(req, qBuf, qLen + 1) == ESP_OK &&
@@ -356,7 +362,7 @@ struct JsonChunkWriter {
     explicit JsonChunkWriter(httpd_req_t * r)
         : req(r), buf(nullptr), cap(0), pos(0), err(ESP_OK)
     {
-        buf = static_cast<char *>(malloc(1024));
+        buf = static_cast<char *>(wifi_psram_malloc(1024));
         if (buf) {
             cap = 1024;
         } else {
@@ -517,8 +523,8 @@ static bool dir_entry_less(const DirListEntry & ea, const DirListEntry & eb)
 
 static esp_err_t handle_api_list(httpd_req_t * req)
 {
-    char * dirPath = static_cast<char *>(malloc(256));
-    char * full    = static_cast<char *>(malloc(520));
+    char * dirPath = static_cast<char *>(wifi_psram_malloc(256));
+    char * full    = static_cast<char *>(wifi_psram_malloc(520));
     if (!dirPath || !full) {
         free(full);
         free(dirPath);
@@ -552,7 +558,7 @@ static esp_err_t handle_api_list(httpd_req_t * req)
     if (!items) {
         items = static_cast<DirListEntry *>(calloc(MAX_LIST, sizeof(DirListEntry)));
     }
-    uint16_t * order = static_cast<uint16_t *>(malloc(MAX_LIST * sizeof(uint16_t)));
+    uint16_t * order = static_cast<uint16_t *>(wifi_psram_malloc(MAX_LIST * sizeof(uint16_t)));
     if (!items || !order) {
         free(order);
         free(items);
@@ -642,8 +648,8 @@ static esp_err_t handle_api_upload(httpd_req_t * req)
         return send_json_error(req, "400 Bad Request", "Invalid target path");
     }
 
-    char * fullPath = static_cast<char *>(malloc(520));
-    uint8_t * ioBuf = static_cast<uint8_t *>(malloc(IO_CHUNK_SIZE));
+    char * fullPath = static_cast<char *>(wifi_psram_malloc(520));
+    uint8_t * ioBuf = static_cast<uint8_t *>(wifi_psram_malloc(IO_CHUNK_SIZE));
     if (!fullPath || !ioBuf) {
         free(fullPath);
         free(ioBuf);
@@ -707,7 +713,7 @@ static esp_err_t handle_api_download(httpd_req_t * req)
         return send_json_error(req, "404 Not Found", "File not found");
     }
 
-    uint8_t * ioBuf = static_cast<uint8_t *>(malloc(IO_CHUNK_SIZE));
+    uint8_t * ioBuf = static_cast<uint8_t *>(wifi_psram_malloc(IO_CHUNK_SIZE));
     if (!ioBuf) {
         fclose(f);
         return send_json_error(req, "500 Internal Server Error", "Out of memory");
@@ -847,9 +853,21 @@ static bool start_http_server(void)
     if (s_httpd) {
         return true;
     }
+    const size_t freeInt = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    constexpr size_t HTTPD_HEADROOM_MIN = 4096;
+
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.core_id          = 0;
-    cfg.stack_size       = 7168;
+    if (freeInt >= 7168 + HTTPD_HEADROOM_MIN && largest >= 7168) {
+        cfg.stack_size = 7168;
+    } else if (freeInt >= 6144 + HTTPD_HEADROOM_MIN && largest >= 6144) {
+        cfg.stack_size = 6144;
+    } else {
+        ESP_LOGE(TAG, "httpd_start aborted: low internal DRAM (free=%u, largest=%u)",
+                 (unsigned)freeInt, (unsigned)largest);
+        return false;
+    }
     cfg.max_open_sockets = 4;
     cfg.max_uri_handlers = 12;
     cfg.lru_purge_enable = true;
@@ -934,6 +952,9 @@ static bool start_softap_mode(const char * actionMsg)
     if (s_wifiInitialized) {
         esp_wifi_stop();
     }
+    if (!s_apNetif) {
+        s_apNetif = esp_netif_create_default_wifi_ap();
+    }
 
     wifi_config_t apCfg = {};
     snprintf(reinterpret_cast<char *>(apCfg.ap.ssid), sizeof(apCfg.ap.ssid), "%s", SOFTAP_SSID);
@@ -983,8 +1004,6 @@ bool wifi_fileman_start(const char * defaultDir, bool forceAp)
             status_update(WIFI_FM_ERROR, "Error", "-", "-", "0.0.0.0", "event_loop_create failed");
             return false;
         }
-        s_apNetif          = esp_netif_create_default_wifi_ap();
-        s_staNetif         = esp_netif_create_default_wifi_sta();
         s_netifInitialized = true;
     }
 
@@ -994,14 +1013,28 @@ bool wifi_fileman_start(const char * defaultDir, bool forceAp)
         s_handlersReg = true;
     }
 
+    ESP_LOGI(TAG, "Before esp_wifi_init: int free=%u, largest=%u",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+
     wifi_init_config_t initCfg = WIFI_INIT_CONFIG_DEFAULT();
-    initCfg.static_rx_buf_num  = 3; // Trim internal DRAM (~1.6 KB saved, Kconfig range 2..25)
-    initCfg.static_tx_buf_num  = 4; // Trim internal DRAM (~6.4 KB saved) so HTTPD starts alongside BLE
-    initCfg.nvs_enable         = 0; // Keep credentials in our explicit "c64wifi" NVS namespace
+    initCfg.static_rx_buf_num  = 2;  // Kconfig min 2 (~1.6 KB saved vs 3)
+    initCfg.static_tx_buf_num  = 2;  // Kconfig min 1 (~3.2 KB saved vs 4)
+    initCfg.rx_mgmt_buf_num    = 2;  // Kconfig min 1 (~4.8 KB saved vs 5)
+    initCfg.mgmt_sbuf_num      = 8;  // Kconfig min 6 (~2-3 KB saved vs 32)
+    initCfg.dynamic_rx_buf_num = 8;
+    initCfg.cache_tx_buf_num   = 16;
+    initCfg.ampdu_rx_enable    = 0;  // Saves BA tables; safe with static_rx_buf_num=2
+    initCfg.ampdu_tx_enable    = 0;
+    initCfg.rx_ba_win          = 0;
+    initCfg.nvs_enable         = 0;  // Keep credentials in our explicit "c64wifi" NVS namespace
     if (esp_wifi_init(&initCfg) != ESP_OK) {
         status_update(WIFI_FM_ERROR, "Error", "-", "-", "0.0.0.0", "esp_wifi_init failed (low RAM?)");
         return false;
     }
+    ESP_LOGI(TAG, "After esp_wifi_init: int free=%u, largest=%u",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     s_wifiInitialized   = true;
     s_active            = true;
     s_pendingStaHttpd   = false;
@@ -1012,6 +1045,9 @@ bool wifi_fileman_start(const char * defaultDir, bool forceAp)
     load_sta_credentials(staSsid, sizeof(staSsid), staPass, sizeof(staPass));
 
     if (!forceAp && staSsid[0] != '\0') {
+        if (!s_staNetif) {
+            s_staNetif = esp_netif_create_default_wifi_sta();
+        }
         wifi_config_t staCfg = {};
         /* Wi-Fi SSID (32) / password (64) fields need not be NUL-terminated when full-length */
         memcpy(staCfg.sta.ssid, staSsid, strnlen(staSsid, sizeof(staCfg.sta.ssid)));
@@ -1075,7 +1111,9 @@ void wifi_fileman_poll(void)
                           "HTTP ready! Open browser");
             ESP_LOGI(TAG, "Wi-Fi STA HTTP server ready at http://%s/", s_status.ipStr);
         } else {
-            status_update(WIFI_FM_ERROR, "Error", nullptr, nullptr, nullptr, "HTTP start failed");
+            const size_t freeInt = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            status_update(WIFI_FM_ERROR, "Error", nullptr, nullptr, nullptr,
+                          (freeInt < 6144 + 4096) ? "Low internal RAM" : "HTTP start failed");
         }
         return;
     }

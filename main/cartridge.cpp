@@ -295,7 +295,16 @@ bool cart_load_crt(const char * path, char * errMsg, size_t errCap)
         return false;
     }
 
+#ifdef ESP_PLATFORM
+    CartState * tmp = static_cast<CartState *>(
+        heap_caps_calloc(1, sizeof(CartState), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+    );
+    if (!tmp) {
+        tmp = static_cast<CartState *>(calloc(1, sizeof(CartState)));
+    }
+#else
     CartState * tmp = static_cast<CartState *>(calloc(1, sizeof(CartState)));
+#endif
     if (!tmp) {
         fclose(f);
         cart_set_err(errMsg, errCap, "Out of memory");
