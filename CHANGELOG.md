@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and firmware versioning is tracked in [`version.txt`](version.txt).
 
+## [0.18] - 2026-12-12
+
+### Added
+- **BLE HID Gamepad Support (Xbox One firmware 5.x & generic BLE HOGP)** ([`main/gamepad_emu.h`](main/gamepad_emu.h), [`main/gamepad_emu.cpp`](main/gamepad_emu.cpp), [`main/c64_fabgl_bridge.cpp`](main/c64_fabgl_bridge.cpp)):
+  - Added portable `gamepad_emu` translation layer backed by **FabGL2** `BLEHIDHost` gamepad support (`Appearance` `0x03C3`/`0x03C4` + HOGP `0x1812`, 16-bit unsigned axis normalization, Hat Switch LUT, 16 buttons isolated from virtual mouse, and Consumer `AC Back`/`AC Home` multi-report handling).
+  - Maps **D-Pad / Left Analog Stick** (30% deadzone) to C64 Joystick directions, **`A`/`B`** to Fire, **`Y`** to Up/Jump, **`X`** to `Space`, **`View`** to Joystick Port 1/2 Swap, and **`Menu`** to `F12` OSD toggle with full OSD menu navigation (`D-Pad`/Stick/`LB`/`RB` auto-repeat, `A` = Enter, `B` = Back, `View` = Esc) and a live **`BLE Gamepad`** row in **`F12` → Bluetooth (BLE)** (keeping 2 simultaneous BLE connections and 4 persistent NVS bonds).
+- **Live OSD Screenshot Capture** ([`main/screenshot.h`](main/screenshot.h), [`main/screenshot.cpp`](main/screenshot.cpp), [`main/c64_fabgl_bridge.cpp`](main/c64_fabgl_bridge.cpp)):
+  - Pressing `PrintScreen` or `Left Alt + F1` inside any OSD screen now captures a pixel-perfect `320×200` 4-bpp `.bmp` directly via `screenshot_rasterize_osd_text()` into `/sdcard/c64/screenshots/osd_<view>_XXXX.bmp`.
+- Expanded Level 1 host test suite to **`18/18`** passing with ASan/UBSan ([`tests/host/test_main.cpp`](tests/host/test_main.cpp)), adding `test_ble_gamepad_xbox_and_osd_nav` and OSD text rasterization round-trip coverage.
+
+### Changed
+- Trimmed Wi-Fi static buffers (`static_tx_buf_num = 4`, `static_rx_buf_num = 3`) and hardened `esp_http_server` (`7168 B` stack with `6144 B` fallback, `max_open_sockets = 4`, heap-allocated path/sort buffers, and non-recursive insertion sort in `/api/list`) in [`main/wifi_fileman.cpp`](main/wifi_fileman.cpp) so the Wi-Fi Web File Manager runs stably alongside BLE without stack overflows, and improved `WIFI_FM_ERROR` / assigned IP display in [`main/c64_fabgl_bridge.cpp`](main/c64_fabgl_bridge.cpp).
+- Updated [`README.md`](README.md) with the `Emulator Features & OSD Interface` gallery (8× `800×600` pixel-art PNG captures), optimized progressive JPEG hardware photos (including simultaneous Microsoft BLE keyboard, mouse, and Xbox One controller setup), and BLE Gamepad controls; completed item 9 in [`ROADMAP.md`](ROADMAP.md).
+
 ## [0.16] - 2026-12-11
 
 ### Added

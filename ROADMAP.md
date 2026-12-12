@@ -37,6 +37,6 @@ Planned and candidate enhancements for **esp32-c64-fabgl2** on the **LilyGO TTGO
 - Uses **FabGL2 v2.0.0** `BLEHIDHost` (NimBLE BLE-only host & controller pinned to Core 0, PSRAM dynamic allocations, Just Works pairing, persistent NVS bonding) to map Bluetooth LE HID keyboards and mice onto `PS2Controller`'s virtual ports.
 - Toggled between **PS/2** and **BLE Wireless** via **`F4`** inside the `F12` OSD menu (persisted in NVS `c64cfg/ble_in` and applied cleanly across reboot), with **`F5`** (`Unpair`) calling `BLEHIDHost::forgetDevices()`, a live connected-device counter in the OSD, automatic `esp_bt_mem_release(ESP_BT_MODE_BTDM)` when running in PS/2 mode, and failsafe PS/2 recovery via holding `BOOT` (`GPIO 0`) at power-on or creating `/sdcard/c64/ps2.txt`.
 
-### 9. Bluetooth Gamepad Support (BLE / Classic)
-- Add wireless gamepad support (e.g., 8BitDo or standard BLE HID controllers) mapped to C64 Joystick Ports 1 & 2, building on FabGL2 v2.0.0's NimBLE / `BLEHIDHost` HID report parser.
-- Requires profiling internal DRAM/IRAM headroom alongside PSRAM, VGA DMA, and `reSID` budgets.
+### 9. ~~Bluetooth Gamepad Support (BLE HID)~~ *(Implemented in v0.18)*
+- Added wireless BLE HID gamepad support (Microsoft Xbox One firmware 5.x and generic BLE HOGP gamepads) via **FabGL2** `BLEHIDHost` and [`main/gamepad_emu.cpp`](main/gamepad_emu.cpp), mapping D-Pad + Left Stick (deadzone), `A`/`B` Fire, `Y` Up/Jump, `X` Space, `View` Joystick Swap, and `Menu` (`F12` OSD + full OSD navigation).
+- Runs within the existing 2-connection / 4-bond NimBLE internal-DRAM budget alongside `reSID` on Core 1 and the Wi-Fi Web File Manager.

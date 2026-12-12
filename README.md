@@ -9,7 +9,7 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 - **Isolated Dual-Core Architecture**:
   - **CPU1**: Dedicated to `VGADirectController::ISRHandler` (`IRAM_ATTR` Level-1 interrupt, 4 scanlines per callback) plus the lower-priority pure-compute **reSID** synthesis worker (`AudioPlaySystem` ping-pong buffer + lock-free SPSC command ring). To prevent PSRAM cache stalls inside the VGA interrupt, completed scanlines are packed into a compact 31.25 KB 4-bit nibble index buffer in internal SRAM (`160 B/line`) and expanded on the fly via a precomputed RGB222 pair LUT—without allocating a full RGB222 framebuffer in internal DRAM.
   - **CPU0**: Configured via `CONFIG_ESP_MAIN_TASK_AFFINITY_CPU0=y` to run the C64 CPU/VIC/CIA/PLA core, PS/2 & BLE HID input, MicroSD SPI transfers, optional Wi-Fi Web File Manager, and DAC DMA—sustaining full `50.1 Hz` PAL even with simultaneous BLE keyboard and `133 Hz` BLE mouse input.
-- **PS/2 & C64 Wireless Mode (BLE HID) with Italian & US Layouts and Mouse Support**: Driven by `fabgl::PS2Controller` (`PS2Preset::KeyboardPort0_MousePort1`) either physically on the ULP FSM coprocessor (default) or wirelessly via **FabGL2 v2.0.0** `fabgl::BLEHIDHost` (Bluetooth LE HID keyboards & mice on Core 0, managed via **`F12` → Bluetooth (BLE)**). Defaults to **Italian (`IT`) layout** (switchable between `IT` and `US` in **`F12` → Configuration**, saved in NVS), with full C64 8×8 keyboard matrix mapping, Joystick Port 2 emulation, and selectable Port 1 Mouse emulation (**Commodore 1351** via `$D419`/`$D41A`, **Paddle**, **`JOY1`**, **`JOY2`**).
+- **PS/2 & C64 Wireless Mode (BLE HID) with Keyboard, Mouse, and Gamepad Support**: Driven by `fabgl::PS2Controller` (`PS2Preset::KeyboardPort0_MousePort1`) either physically on the ULP FSM coprocessor (default) or wirelessly via **FabGL2** `fabgl::BLEHIDHost` (Bluetooth LE HID keyboards, mice, and gamepads—including **Microsoft Xbox One firmware 5.x** controllers—supporting 2 simultaneous connections and up to 4 persistent NVS bonds, managed via **`F12` → Bluetooth (BLE)**). Defaults to **Italian (`IT`) layout** (switchable between `IT` and `US` in **`F12` → Configuration**, saved in NVS), with full C64 8×8 keyboard matrix mapping, Joystick Port 2 emulation (keyboard, BLE gamepad, or mouse), and selectable Port 1 Mouse emulation (**Commodore 1351** via `$D419`/`$D41A`, **Paddle**, **`JOY1`**, **`JOY2`**).
 - **Hierarchical `F12` OSD Hub, Cartridges & Virtual IEC Drive**: Pressing `F12` opens a clean 7-submenu hub (**SD Card Explorer**, **Save States**, **Screenshot** gallery & fullscreen BMP viewer, **Configuration**, **Wi-Fi File Manager**, **Bluetooth (BLE)**, and **System**). Browse `.prg` files, subdirectories, `.d64` (1541) / `.d81` (1581) disk images, `.t64` tape containers, and `.crt` cartridges inside `/sdcard/c64` on MicroSD (auto-created on mount, keeping all C64 files isolated from the card root). Selecting a `.prg`/tape entry triggers a cold reset and injects it into C64 RAM once `READY.` appears, queuing `RUN`. `.crt` cartridges (Generic 8/16 KB/Ultimax, Simons' BASIC, Ocean Type 1, C64GS, Dinamic, Magic Desk, and EasyFlash up to 1 MB) bank directly out of PSRAM with ejection via **System** / `[EJECT CRT]`. Multi-file disk/tape titles and disk saves are served via Virtual 1541/1581 IEC Device 8 & Kernal traps (`LOAD`, `SAVE`, `@0:` overwrite, `S0:` scratch, `OPEN`/`CHKIN`/`CHKOUT`/`CHRIN`/`CHROUT`/`CLOSE`, directory `"$"`, and `U1`/`U2`/`B-R`/`B-W` sector access) backed by a **PSRAM disk image cache** (~175 KB `.d64` / 800 KB `.d81` buffered on mount and synced back to MicroSD on writes).
 - **ESP-IDF v6 Continuous DAC Audio**: Mono output strictly on **`GPIO 25`** (`DAC_CHANNEL_MASK_CH0`, `DAC_DIGI_CLK_SRC_DEFAULT`) via `driver/dac_continuous.h` so it never conflicts with the VGA APLL or PS/2 Mouse `CLK` (`GPIO 26`).
 - **On-Demand Wi-Fi Web File Manager (`F12` → Wi-Fi File Mgr)**: Start a lightweight Core-0 HTTP file server right from the `F12` menu to upload (drag & drop), download, rename, create folders, and delete files under `/sdcard/c64` (including its subdirectories) from any PC or phone browser—without removing the SD card from the enclosure. Connects to your home Wi-Fi (configured in the Web UI or `/sdcard/c64/wifi.txt`) or falls back automatically to SoftAP (`C64-VGA32` / `commodore64` at `http://192.168.4.1`), and shuts down completely on exit (`0%` overhead during emulation).
@@ -76,6 +76,20 @@ Press **`F12`** anytime to open the Main Menu hub (navigation uses uniform keys 
 6. **Bluetooth (BLE)**: Switch between **PS/2** and **BLE Wireless** (with reboot confirmation) and unpair bonded BLE devices.
 7. **System**: Trigger **Cold Reset C64**, **Eject Cartridge**, or **Reboot ESP32** (with confirmation).
 
+### BLE Gamepad Controls (Xbox One 5.x / BLE HOGP)
+
+When running in **BLE Wireless** mode (`2` simultaneous connections, up to `4` paired devices stored in NVS), hold the controller's **Sync** button until the logo blinks rapidly (with at least 1 BLE slot free) to pair automatically:
+
+| Controller Input | In-Game Action | OSD Menu (`F12`) Action |
+| :--- | :--- | :--- |
+| **D-Pad / Left Stick** | Joystick Up / Down / Left / Right | Navigate menu items & options (with auto-repeat) |
+| **`A` / `B`** | Joystick Fire | `A`: Confirm / Enter &nbsp;\|&nbsp; `B`: Back / Parent |
+| **`Y`** | Joystick Up (Jump) | — |
+| **`X`** | C64 `SPACE` | — |
+| **`LB` / `RB`** | — | Left / Right (Page jump / Toggle value) |
+| **`View`** (`Back`) | Swap Joystick Port 1 / Port 2 | `Esc` (Return to Main Menu / Cancel) |
+| **`Menu`** (`Start`) | Toggle `F12` OSD Menu | Toggle / Close `F12` OSD Menu |
+
 ## MicroSD Card Setup
 
 1. Format a MicroSD card as **FAT32**.
@@ -123,7 +137,7 @@ idf.py -p /dev/ttyACM0 flash monitor
 
 A three-level automated test suite is included via [`scripts/test.sh`](scripts/test.sh):
 
-- **Level 1 (`--host`)**: Compiles the real C64 core (`cpu`, `vic`, `pla`, `cia1`/`2`, `cartridge`, `savestate`, `screenshot`, `disk_writer`, `mouse_emu`, `reSID`, `c64_palettes`, `c64_media_utils`, `wifi_fileman_utils`) natively on Linux with **ASan/UBSan** (`tests/host/`) and runs unit/regression tests covering cold boot to `READY.`, 6510/PLA banking, CIA1 timers & joysticks, VIC-II multi-sprite & top-border collisions, all 7 `.crt` mappers + Ultimax, `.d64` / `.d81` disk read & write-back + Kernal `SAVE`, `.t64` tape extraction, CRC32 save states, 4-bit `.bmp` screenshots, Commodore 1351/Paddle/Joystick mouse emulation, video palettes, `MOS6581`/`MOS8580` audio synthesis & scaling, and URL/path security + JSON escaping.
+- **Level 1 (`--host`)**: Compiles the real C64 core (`cpu`, `vic`, `pla`, `cia1`/`2`, `cartridge`, `savestate`, `screenshot`, `disk_writer`, `mouse_emu`, `gamepad_emu`, `reSID`, `c64_palettes`, `c64_media_utils`, `wifi_fileman_utils`) natively on Linux with **ASan/UBSan** (`tests/host/`) and runs `18` unit/regression tests covering cold boot to `READY.`, 6510/PLA banking, CIA1 timers & joysticks, VIC-II multi-sprite & top-border collisions, all 7 `.crt` mappers + Ultimax, `.d64` / `.d81` disk read & write-back + Kernal `SAVE`, `.t64` tape extraction, CRC32 save states, 4-bit `.bmp` screenshots (including OSD text rasterization), Commodore 1351/Paddle/Joystick mouse emulation, Xbox 5.x / BLE HOGP gamepad & OSD navigation, video palettes, `MOS6581`/`MOS8580` audio synthesis & scaling, and URL/path security + JSON escaping.
 - **Level 2 (`--firmware`)**: Runs `idf.py build` and executes [`tools/check_build.py`](tools/check_build.py) to verify version consistency (`version.txt` ↔ `esp_app_desc`), Flash/IRAM/DRAM headroom budgets, critical `sdkconfig` flags, and static TTGO VGA32 hardware constraints.
 - **Level 3 (`--hil [PORT]`)**: Resets the connected TTGO VGA32 board over USB serial via [`tests/hil/smoke_test.py`](tests/hil/smoke_test.py) and verifies boot version, PSRAM OK, MicroSD mount, Core-1 isolated `Bridge ready:` banner, single boot, and zero panics/watchdogs.
 
@@ -163,13 +177,14 @@ The firmware version is tracked in [`version.txt`](version.txt), which ESP-IDF a
 - [`main/c64_palettes.h`](main/c64_palettes.h) — VIC-II color palettes (Colodore, Pepto, VICE, Green/Amber CRT) and audio volume scaling
 - [`main/cartridge.h`](main/cartridge.h) / [`main/cartridge.cpp`](main/cartridge.cpp) — `.CRT` cartridge parser and PSRAM mapper engine (Generic, Simons' BASIC, Ocean Type 1, C64GS, Dinamic, Magic Desk, EasyFlash)
 - [`main/disk_writer.h`](main/disk_writer.h) / [`main/disk_writer.cpp`](main/disk_writer.cpp) — Portable `.D64`/`.D81` BAM/directory write-back, scratch, and MicroSD `SAVE` helper
+- [`main/gamepad_emu.h`](main/gamepad_emu.h) / [`main/gamepad_emu.cpp`](main/gamepad_emu.cpp) — Portable BLE HID Gamepad translator (Xbox One 5.x + generic BLE HOGP) for C64 Joystick & OSD navigation
 - [`main/mouse_emu.h`](main/mouse_emu.h) / [`main/mouse_emu.cpp`](main/mouse_emu.cpp) — Portable Commodore 1351 (`POTX`/`POTY`), Paddle, and Mouse-to-Joystick emulator
 - [`main/savestate.h`](main/savestate.h) / [`main/savestate.cpp`](main/savestate.cpp) — Portable CRC32-validated C64 save-state snapshot engine (`/sdcard/c64/saves/`)
-- [`main/screenshot.h`](main/screenshot.h) / [`main/screenshot.cpp`](main/screenshot.cpp) — Portable 4-bit indexed `.bmp` screenshot writer (`/sdcard/c64/screenshots/`)
+- [`main/screenshot.h`](main/screenshot.h) / [`main/screenshot.cpp`](main/screenshot.cpp) — Portable 4-bit indexed `.bmp` screenshot writer & OSD rasterizer (`/sdcard/c64/screenshots/`)
 - [`main/wifi_fileman.h`](main/wifi_fileman.h) / [`main/wifi_fileman.cpp`](main/wifi_fileman.cpp) — On-demand Core-0 Wi-Fi AP/STA + `esp_http_server` SD card web file manager
 - [`main/go.cpp`](main/go.cpp) — Dual-core task orchestration (`CPU0` I/O & audio task alongside C64 main loop)
 - [`main/emuapi.cpp`](main/emuapi.cpp) — Emulator hardware abstraction layer adapted to the FabGL2 bridge
-- [`main/AudioPlaySystem.cpp`](main/AudioPlaySystem.cpp) — Audio mixer routed through `c64_bridge_audio_*`
+- [`main/AudioPlaySystem.cpp`](main/AudioPlaySystem.cpp) — Audio mixer offloading `reSID` synthesis to Core 1 via lock-free SPSC ring & ping-pong buffer
 - `main/reSID/` — reSID C++ SID sound synthesis engine
 
 ## Built With
@@ -226,7 +241,7 @@ Press **`F12`** anytime during emulation to open the unified **Main Menu** hub a
   <tr>
     <td width="50%" align="center" valign="top">
       <img src="images/osd_bluetooth.png" alt="Bluetooth &amp; PS/2 Input Settings" width="400"><br>
-      <strong>Bluetooth (BLE) &amp; Input</strong>: Switch between wired PS/2 (ULP FSM) and NimBLE BLE HID keyboards/mice with reboot confirmation and bond management
+      <strong>Bluetooth (BLE) &amp; Input</strong>: Switch between wired PS/2 (ULP FSM) and NimBLE BLE HID keyboards, mice, and gamepads with reboot confirmation and bond management
     </td>
     <td width="50%" align="center" valign="top">
       <img src="images/osd_system.png" alt="System Control" width="400"><br>
@@ -272,8 +287,8 @@ Press **`F12`** anytime during emulation to open the unified **Main Menu** hub a
   </tr>
   <tr>
     <td colspan="2" align="center" valign="top">
-      <img src="images/esp32_bt_devices.jpg" alt="C64 Wireless Mode with BLE keyboard and BLE mouse connected" width="640"><br>
-      <em>C64 Wireless Mode (<code>v0.16</code>): TTGO VGA32 in LEGO case connected simultaneously to a BLE HID keyboard and BLE mouse (<code>2 connected</code>)</em>
+      <img src="images/esp32_bt_devices.jpg" alt="C64 Wireless Mode with 3 compatible Microsoft BLE HID devices: keyboard, mouse, and Xbox One controller" width="640"><br>
+      <em>C64 Wireless Mode (<code>v0.18</code>): TTGO VGA32 in LEGO case with 3 compatible Microsoft BLE HID devices (keyboard, mouse, and Xbox One controller — up to <code>2 connected</code> simultaneously, 4 NVS bonds)</em>
     </td>
   </tr>
 </table>

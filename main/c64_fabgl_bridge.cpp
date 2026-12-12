@@ -43,6 +43,7 @@ extern "C" {
 #include "c64.h"
 #include "cartridge.h"
 #include "mouse_emu.h"
+#include "gamepad_emu.h"
 #include "savestate.h"
 #include "screenshot.h"
 #include "wifi_fileman.h"
@@ -91,6 +92,7 @@ static bool s_use60HzVga       = true;  // Default: QVGA_320x240_60Hz (320x200 v
 static bool s_perfLogEnabled   = false; // Default: OFF (toggle via F8 in OSD, persisted in NVS)
 static bool s_useBleInput      = false; // Default: PS/2 (toggle via F4 in OSD, persisted in NVS)
 static int  s_lastBleConnCount = -1;    // Track connected BLE HID devices for live OSD refresh
+static bool s_lastBleGamepadConn = false; // Track connected BLE Gamepad for live OSD refresh
 static uint8_t       s_videoPalette   = C64_PAL_COLODORE;
 static bool          s_sidModel8580   = false;
 static uint8_t       s_audioVolumePct = 100;
@@ -1661,7 +1663,7 @@ static void render_bluetooth_osd(void)
     char titleLine[41];
     snprintf(titleLine, sizeof(titleLine), "** BLUETOOTH & INPUT (v%.6s) **",
              esp_app_get_description()->version);
-    osd_draw_chrome(titleLine, "PS/2 Wired vs BLE HID Keyboard & Mouse",
+    osd_draw_chrome(titleLine, "PS/2 Wired vs BLE Kbd, Mouse & Gamepad",
                     s_btConfirmSwitch ? "ENTER:Confirm & Reboot  ESC:Cancel"
                                       : "UP/DN:Action   ENTER:Execute",
                     s_btConfirmSwitch ? "Input switch triggers reboot"
@@ -1687,11 +1689,22 @@ static void render_bluetooth_osd(void)
                     mouseAvail ? "Detected" : (s_useBleInput ? "Standby" : "Not detected"),
                     3, mouseAvail ? 13 : 15, 11);
 
-    osd_print(1, 8, "-- ACTIONS --", 14, 6);
-    osd_draw_kv_row(9, s_btMenuIdx == 0, "Switch Input",
+    if (s_useBleInput) {
+        const bool gpConn = fabgl::BLEHIDHost::hasGamepad();
+        s_lastBleGamepadConn = gpConn;
+        osd_draw_kv_row(7, false, "BLE Gamepad",
+                        gpConn ? "Connected" : "Standby",
+                        3, gpConn ? 13 : 15, 11);
+    } else {
+        s_lastBleGamepadConn = false;
+        osd_draw_kv_row(7, false, "BLE Gamepad", "Off (PS/2 Mode)", 3, 15, 11);
+    }
+
+    osd_print(1, 9, "-- ACTIONS --", 14, 6);
+    osd_draw_kv_row(10, s_btMenuIdx == 0, "Switch Input",
                     s_useBleInput ? "-> PS/2 (Reboot)" : "-> BLE (Reboot)",
                     1, 7, 15);
-    osd_draw_kv_row(10, s_btMenuIdx == 1, "Forget BLE Pair",
+    osd_draw_kv_row(11, s_btMenuIdx == 1, "Forget BLE Pair",
                     s_useBleInput ? "Clear All Bonds" : "BLE Mode Only",
                     1, s_useBleInput ? 10 : 11, 15);
 
@@ -1943,13 +1956,16 @@ static inline void matrix_press_shifted(uint8_t pa_bit, uint8_t pb_bit)
  *   PA6: POUND(0), *(1), ;(2), HOME(3), RSHIFT(4), =(5), UP_ARROW(6), /(7)
  *   PA7: 1(0), LEFT_ARROW(1), CTRL(2), 2(3), SPACE(4), C=(5), Q(6), STOP(7)
  */
-static void update_c64_keyboard_and_joy(fabgl::Keyboard * kb)
+static void update_c64_keyboard_and_joy(fabgl::Keyboard * kb, uint16_t gpJoy2Mask, bool gpSpace)
 {
     memset(s_kbdMatrixPAtoPB, 0, sizeof(s_kbdMatrixPAtoPB));
-    uint16_t j2 = 0;
+    uint16_t j2 = gpJoy2Mask;
 
     if (!kb || !kb->isKeyboardAvailable()) {
-        s_joyMask = 0;
+        if (gpSpace) {
+            matrix_press(7, 4);
+        }
+        s_joyMask = emu_SwapJoysticks(1) ? (uint16_t)(j2 << 8) : j2;
         return;
     }
 
@@ -1992,7 +2008,7 @@ static void update_c64_keyboard_and_joy(fabgl::Keyboard * kb)
     if (kb->isVKDown(fabgl::VK_BACKSPACE) || kb->isVKDown(fabgl::VK_DELETE)) matrix_press(0, 0);
     if (kb->isVKDown(fabgl::VK_INSERT)) matrix_press_shifted(0, 0); // INST
     if (kb->isVKDown(fabgl::VK_RETURN) || kb->isVKDown(fabgl::VK_KP_ENTER))  matrix_press(0, 1);
-    if (kb->isVKDown(fabgl::VK_SPACE))  matrix_press(7, 4);
+    if (gpSpace || kb->isVKDown(fabgl::VK_SPACE))  matrix_press(7, 4);
     if (kb->isVKDown(fabgl::VK_ESCAPE)) matrix_press(7, 7); // RUN/STOP
     if (kb->isVKDown(fabgl::VK_HOME))   matrix_press(6, 3); // CLR/HOME (Shift+HOME = CLR)
 
@@ -2600,7 +2616,9 @@ static void handle_osd_input(fabgl::Keyboard * kb)
             s_stateUiDirty = false;
             redrawBt       = true;
         }
-        if (s_useBleInput && fabgl::BLEHIDHost::connectedDevices() != s_lastBleConnCount) {
+        if (s_useBleInput &&
+            (fabgl::BLEHIDHost::connectedDevices() != s_lastBleConnCount ||
+             fabgl::BLEHIDHost::hasGamepad() != s_lastBleGamepadConn)) {
             redrawBt = true;
         }
         fabgl::VirtualKeyItem item;
@@ -3261,8 +3279,49 @@ void c64_bridge_poll_input(void)
         }
     }
 
+    C64GamepadEvents gpEv = {};
+    if (s_useBleInput) {
+        fabgl::BLEGamepadState gp = {};
+        fabgl::BLEHIDHost::getGamepadState(&gp);
+        C64GamepadRaw raw = {};
+        raw.connected = gp.connected;
+        raw.axisX     = gp.axisX;
+        raw.axisY     = gp.axisY;
+        raw.dpad      = gp.dpad;
+        raw.buttons   = gp.buttons;
+        raw.buttonMax = gp.buttonMax;
+        raw.acBack    = gp.acBack;
+        raw.acHome    = gp.acHome;
+        gamepad_emu_update(&raw, esp_timer_get_time(), s_osdVisible, &gpEv);
+    }
+
+    if (gpEv.toggleOsd) {
+        c64_bridge_set_menu_open(!s_osdVisible);
+        return;
+    }
+
     fabgl::Keyboard * kb = fabgl::PS2Controller::keyboard();
+    if (s_osdVisible && kb) {
+        auto inject_tap = [kb](fabgl::VirtualKey vk) {
+            kb->injectVirtualKey(vk, true);
+            kb->injectVirtualKey(vk, false);
+        };
+        if (gpEv.osdUp)    inject_tap(fabgl::VK_UP);
+        if (gpEv.osdDown)  inject_tap(fabgl::VK_DOWN);
+        if (gpEv.osdLeft)  inject_tap(fabgl::VK_LEFT);
+        if (gpEv.osdRight) inject_tap(fabgl::VK_RIGHT);
+        if (gpEv.osdEnter) inject_tap(fabgl::VK_RETURN);
+        if (gpEv.osdBack)  inject_tap(fabgl::VK_BACKSPACE);
+        if (gpEv.osdEsc)   inject_tap(fabgl::VK_ESCAPE);
+    }
+
     if (!kb || !kb->isKeyboardAvailable()) {
+        if (!s_osdVisible) {
+            if (gpEv.swapJoystick) {
+                emu_SwapJoysticks(0);
+            }
+            update_c64_keyboard_and_joy(nullptr, gpEv.joy2Mask, gpEv.spacePressed);
+        }
         return;
     }
 
@@ -3351,7 +3410,10 @@ void c64_bridge_poll_input(void)
     }
     s_prevQuickLoad = quickLoad;
 
-    update_c64_keyboard_and_joy(kb);
+    if (gpEv.swapJoystick) {
+        emu_SwapJoysticks(0);
+    }
+    update_c64_keyboard_and_joy(kb, gpEv.joy2Mask, gpEv.spacePressed);
 }
 
 uint16_t c64_bridge_read_joystick_mask(void)

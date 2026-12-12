@@ -13,6 +13,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "esp_err.h"
 #include "esp_event.h"
 #include "esp_heap_caps.h"
@@ -405,12 +406,6 @@ struct JsonChunkWriter {
     void writeEscaped(const char * s)
     {
         if (!s) return;
-        char escaped[256];
-        const size_t n = wifi_json_escape_str(s, escaped, sizeof(escaped));
-        if (strlen(s) * 2 < sizeof(escaped)) {
-            writeRaw(escaped, n);
-            return;
-        }
         for (const uint8_t * p = reinterpret_cast<const uint8_t *>(s); *p && err == ESP_OK; ++p) {
             const uint8_t c = *p;
             if (c == '"' || c == '\\') {
@@ -514,30 +509,39 @@ struct DirListEntry {
     uint32_t size;
 };
 
-static int compare_dir_list(const void * a, const void * b)
+static bool dir_entry_less(const DirListEntry & ea, const DirListEntry & eb)
 {
-    const DirListEntry * ea = static_cast<const DirListEntry *>(a);
-    const DirListEntry * eb = static_cast<const DirListEntry *>(b);
-    if (ea->isDir != eb->isDir) return ea->isDir ? -1 : 1;
-    return strcasecmp(ea->name, eb->name);
+    if (ea.isDir != eb.isDir) return ea.isDir;
+    return strcasecmp(ea.name, eb.name) < 0;
 }
 
 static esp_err_t handle_api_list(httpd_req_t * req)
 {
-    char dirPath[256];
-    if (!get_query_param(req, "dir", dirPath, sizeof(dirPath)) || dirPath[0] == '\0') {
-        snprintf(dirPath, sizeof(dirPath), "%s", s_defaultDir);
+    char * dirPath = static_cast<char *>(malloc(256));
+    char * full    = static_cast<char *>(malloc(520));
+    if (!dirPath || !full) {
+        free(full);
+        free(dirPath);
+        return send_json_error(req, "500 Internal Server Error", "Out of memory");
+    }
+
+    if (!get_query_param(req, "dir", dirPath, 256) || dirPath[0] == '\0') {
+        snprintf(dirPath, 256, "%s", s_defaultDir);
     }
     const size_t dlen = strlen(dirPath);
     if (dlen > 11 && dirPath[dlen - 1] == '/') {
         dirPath[dlen - 1] = '\0';
     }
     if (!wifi_is_safe_sdcard_path(dirPath)) {
+        free(full);
+        free(dirPath);
         return send_json_error(req, "400 Bad Request", "Invalid directory path");
     }
 
     DIR * dir = opendir(dirPath);
     if (!dir) {
+        free(full);
+        free(dirPath);
         return send_json_error(req, "404 Not Found", "Directory not found");
     }
 
@@ -548,15 +552,19 @@ static esp_err_t handle_api_list(httpd_req_t * req)
     if (!items) {
         items = static_cast<DirListEntry *>(calloc(MAX_LIST, sizeof(DirListEntry)));
     }
-    if (!items) {
+    uint16_t * order = static_cast<uint16_t *>(malloc(MAX_LIST * sizeof(uint16_t)));
+    if (!items || !order) {
+        free(order);
+        free(items);
         closedir(dir);
+        free(full);
+        free(dirPath);
         return send_json_error(req, "500 Internal Server Error", "Out of memory");
     }
 
     int count = 0;
     struct dirent * de;
-    char * full = static_cast<char *>(malloc(520));
-    while (full && (de = readdir(dir)) != nullptr && count < MAX_LIST) {
+    while ((de = readdir(dir)) != nullptr && count < MAX_LIST) {
         if (de->d_name[0] == '.') {
             continue;
         }
@@ -573,8 +581,17 @@ static esp_err_t handle_api_list(httpd_req_t * req)
     free(full);
     closedir(dir);
 
-    if (count > 1) {
-        qsort(items, (size_t)count, sizeof(DirListEntry), compare_dir_list);
+    for (int i = 0; i < count; ++i) {
+        order[i] = static_cast<uint16_t>(i);
+    }
+    for (int i = 1; i < count; ++i) {
+        const uint16_t key = order[i];
+        int j = i - 1;
+        while (j >= 0 && dir_entry_less(items[key], items[order[j]])) {
+            order[j + 1] = order[j];
+            --j;
+        }
+        order[j + 1] = key;
     }
 
     httpd_resp_set_type(req, "application/json");
@@ -583,24 +600,35 @@ static esp_err_t handle_api_list(httpd_req_t * req)
     JsonChunkWriter jw(req);
     jw.writeStr("{\"dir\":\"");
     jw.writeEscaped(dirPath);
+    free(dirPath);
     jw.writeStr("\",\"entries\":[");
 
     char numBuf[64];
     for (int i = 0; i < count && jw.err == ESP_OK; ++i) {
+        const DirListEntry & ent = items[order[i]];
         if (i > 0) jw.writeStr(",");
         jw.writeStr("{\"name\":\"");
-        jw.writeEscaped(items[i].name);
+        jw.writeEscaped(ent.name);
         const int n = snprintf(numBuf, sizeof(numBuf), "\",\"isDir\":%s,\"size\":%u}",
-                               items[i].isDir ? "true" : "false", (unsigned)items[i].size);
+                               ent.isDir ? "true" : "false", (unsigned)ent.size);
         if (n > 0) {
             const size_t nlen = (n < (int)sizeof(numBuf)) ? (size_t)n : (sizeof(numBuf) - 1);
             jw.writeRaw(numBuf, nlen);
         }
     }
 
+    free(order);
     free(items);
     jw.writeStr("]}");
-    return jw.finish();
+    const esp_err_t res = jw.finish();
+
+    static bool s_loggedStackHwm = false;
+    if (!s_loggedStackHwm) {
+        s_loggedStackHwm = true;
+        ESP_LOGI(TAG, "httpd stack high-water mark: %u B free",
+                 (unsigned)(uxTaskGetStackHighWaterMark(nullptr) * sizeof(StackType_t)));
+    }
+    return res;
 }
 
 static esp_err_t handle_api_upload(httpd_req_t * req)
@@ -821,12 +849,18 @@ static bool start_http_server(void)
     }
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.core_id          = 0;
-    cfg.stack_size       = 5120;
+    cfg.stack_size       = 7168;
     cfg.max_open_sockets = 4;
     cfg.max_uri_handlers = 12;
     cfg.lru_purge_enable = true;
 
-    const esp_err_t err = httpd_start(&s_httpd, &cfg);
+    esp_err_t err = httpd_start(&s_httpd, &cfg);
+    if (err == ESP_ERR_HTTPD_TASK || err == ESP_ERR_HTTPD_ALLOC_MEM) {
+        ESP_LOGW(TAG, "httpd_start(%u) failed (%s), retrying with 6144 stack",
+                 (unsigned)cfg.stack_size, esp_err_to_name(err));
+        cfg.stack_size = 6144;
+        err = httpd_start(&s_httpd, &cfg);
+    }
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "httpd_start failed: %s (int free=%u, largest=%u)",
                  esp_err_to_name(err),
@@ -835,6 +869,10 @@ static bool start_http_server(void)
         s_httpd = nullptr;
         return false;
     }
+    ESP_LOGI(TAG, "httpd started (stack=%u, int free=%u, largest=%u)",
+             (unsigned)cfg.stack_size,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
 
     static const httpd_uri_t uris[] = {
         { "/",             HTTP_GET,  handle_index,         nullptr },
@@ -957,6 +995,7 @@ bool wifi_fileman_start(const char * defaultDir, bool forceAp)
     }
 
     wifi_init_config_t initCfg = WIFI_INIT_CONFIG_DEFAULT();
+    initCfg.static_rx_buf_num  = 3; // Trim internal DRAM (~1.6 KB saved, Kconfig range 2..25)
     initCfg.static_tx_buf_num  = 4; // Trim internal DRAM (~6.4 KB saved) so HTTPD starts alongside BLE
     initCfg.nvs_enable         = 0; // Keep credentials in our explicit "c64wifi" NVS namespace
     if (esp_wifi_init(&initCfg) != ESP_OK) {

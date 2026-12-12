@@ -23,6 +23,7 @@ add_executable(test_c64_host
     "${MAIN_DIR}/screenshot.cpp"
     "${MAIN_DIR}/disk_writer.cpp"
     "${MAIN_DIR}/mouse_emu.cpp"
+    "${MAIN_DIR}/gamepad_emu.cpp"
     "${MAIN_DIR}/reSID/reSID.cpp"
     "${MAIN_DIR}/reSID/sid.cpp"
     "${MAIN_DIR}/reSID/reSID/envelope.cc"
@@ -51,7 +52,7 @@ target_include_directories(test_c64_host PRIVATE
     "${MAIN_DIR}/reSID/reSID"
 )
 
-target_compile_definitions(test_c64_host PRIVATE VERSION="0.16")
+target_compile_definitions(test_c64_host PRIVATE VERSION="0.18")
 
 target_compile_options(test_c64_host PRIVATE
     -O2

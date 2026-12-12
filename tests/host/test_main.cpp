@@ -19,6 +19,7 @@
 #include "c64_media_utils.h"
 #include "disk_writer.h"
 #include "mouse_emu.h"
+#include "gamepad_emu.h"
 #include "c64_palettes.h"
 #include "c64_fabgl_bridge.h"
 #include "savestate.h"
@@ -1692,6 +1693,106 @@ static bool test_screenshot_bmp4_load_roundtrip(void)
     return true;
 }
 
+/* =========================================================================
+ * Test 18: BLE Gamepad (Xbox One 5.x & generic) + OSD navigation mapping
+ * ========================================================================= */
+static bool test_ble_gamepad_xbox_and_osd_nav(void)
+{
+    /* Hat switch LUT: Xbox (logicalMin=1) and standard HID (logicalMin=0) */
+    TEST_ASSERT_EQ(gamepad_emu_hat_to_dpad(0, 1), 0u);     // released
+    TEST_ASSERT_EQ(gamepad_emu_hat_to_dpad(1, 1), 0x01u);  // Up
+    TEST_ASSERT_EQ(gamepad_emu_hat_to_dpad(2, 1), 0x09u);  // Up|Right
+    TEST_ASSERT_EQ(gamepad_emu_hat_to_dpad(5, 1), 0x02u);  // Down
+    TEST_ASSERT_EQ(gamepad_emu_hat_to_dpad(8, 1), 0x05u);  // Up|Left
+    TEST_ASSERT_EQ(gamepad_emu_hat_to_dpad(9, 1), 0u);     // out of range
+    TEST_ASSERT_EQ(gamepad_emu_hat_to_dpad(0, 0), 0x01u);  // std Up
+    TEST_ASSERT_EQ(gamepad_emu_hat_to_dpad(4, 0), 0x02u);  // std Down
+    TEST_ASSERT_EQ(gamepad_emu_hat_to_dpad(8, 0), 0u);     // std released
+
+    gamepad_emu_reset();
+    C64GamepadRaw raw = {};
+    C64GamepadEvents ev = {};
+
+    /* Xbox 5.x (buttonMax=15): A(0), B(1), X(3), Y(4), View(10/acBack), Menu(11) */
+    raw.connected = true;
+    raw.buttonMax = 15;
+    raw.buttons   = (1u << 0); // A -> Fire
+    gamepad_emu_update(&raw, 1000, false, &ev);
+    TEST_ASSERT_EQ(ev.joy2Mask, (uint16_t)MASK_JOY2_BTN);
+    TEST_ASSERT(!ev.spacePressed);
+
+    raw.buttons = (1u << 1); // B -> Fire
+    gamepad_emu_update(&raw, 2000, false, &ev);
+    TEST_ASSERT_EQ(ev.joy2Mask, (uint16_t)MASK_JOY2_BTN);
+
+    raw.buttons = (1u << 3) | (1u << 4); // X -> Space, Y -> Up
+    gamepad_emu_update(&raw, 3000, false, &ev);
+    TEST_ASSERT(ev.spacePressed);
+    TEST_ASSERT_EQ(ev.joy2Mask, (uint16_t)MASK_JOY2_UP);
+
+    /* View (acBack) & Menu edge-triggered */
+    raw.buttons = (1u << 11);
+    raw.acBack  = true;
+    gamepad_emu_update(&raw, 4000, false, &ev);
+    TEST_ASSERT(ev.toggleOsd);
+    TEST_ASSERT(ev.swapJoystick);
+    gamepad_emu_update(&raw, 5000, false, &ev);
+    TEST_ASSERT(!ev.toggleOsd);
+    TEST_ASSERT(!ev.swapJoystick);
+
+    /* Generic 10-button pad (buttonMax=10): X(2), Y(3), View(6), Menu(7) */
+    gamepad_emu_reset();
+    memset(&raw, 0, sizeof(raw));
+    raw.connected = true;
+    raw.buttonMax = 10;
+    raw.buttons   = (1u << 2) | (1u << 3) | (1u << 6) | (1u << 7);
+    gamepad_emu_update(&raw, 1000, false, &ev);
+    TEST_ASSERT(ev.spacePressed);
+    TEST_ASSERT_EQ(ev.joy2Mask, (uint16_t)MASK_JOY2_UP);
+    TEST_ASSERT(ev.swapJoystick);
+    TEST_ASSERT(ev.toggleOsd);
+
+    /* Analog deadzone: +/-8000 ignored, +/-25000 active */
+    memset(&raw, 0, sizeof(raw));
+    raw.connected = true;
+    raw.buttonMax = 15;
+    raw.axisX     = 8000;
+    raw.axisY     = -8000;
+    gamepad_emu_update(&raw, 10000, false, &ev);
+    TEST_ASSERT_EQ(ev.joy2Mask, 0u);
+
+    raw.axisX = -25000;
+    raw.axisY = 25000;
+    gamepad_emu_update(&raw, 20000, false, &ev);
+    TEST_ASSERT_EQ(ev.joy2Mask, (uint16_t)(MASK_JOY2_LEFT | MASK_JOY2_DOWN));
+
+    /* OSD navigation: initial edge + auto-repeat (350ms delay, 120ms interval) */
+    gamepad_emu_reset();
+    memset(&raw, 0, sizeof(raw));
+    raw.connected = true;
+    raw.buttonMax = 15;
+    raw.dpad      = 0x02; // Down
+    gamepad_emu_update(&raw, 0, true, &ev);
+    TEST_ASSERT(ev.osdDown);
+    gamepad_emu_update(&raw, 100000, true, &ev);
+    TEST_ASSERT(!ev.osdDown);
+    gamepad_emu_update(&raw, 400000, true, &ev);
+    TEST_ASSERT(ev.osdDown);
+    gamepad_emu_update(&raw, 530000, true, &ev);
+    TEST_ASSERT(ev.osdDown);
+
+    /* OSD action buttons: A->Enter, B->Back, View->Esc, Menu->toggleOsd */
+    raw.dpad    = 0;
+    raw.buttons = (1u << 0) | (1u << 1) | (1u << 10) | (1u << 11);
+    gamepad_emu_update(&raw, 600000, true, &ev);
+    TEST_ASSERT(ev.osdEnter);
+    TEST_ASSERT(ev.osdBack);
+    TEST_ASSERT(ev.osdEsc);
+    TEST_ASSERT(ev.toggleOsd);
+
+    return true;
+}
+
 struct TestCase {
     const char * name;
     bool (*fn)(void);
@@ -1717,6 +1818,7 @@ int main(void)
         { "palettes_sid_model_volume_and_warp", test_palettes_sid_model_volume_and_warp },
         { "screenshot_bmp4_pixel_perfect",      test_screenshot_bmp4_pixel_perfect },
         { "screenshot_bmp4_load_roundtrip",     test_screenshot_bmp4_load_roundtrip },
+        { "ble_gamepad_xbox_and_osd_nav",       test_ble_gamepad_xbox_and_osd_nav },
     };
 
     const int total = (int)(sizeof(tests) / sizeof(tests[0]));
