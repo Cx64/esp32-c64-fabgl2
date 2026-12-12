@@ -62,7 +62,8 @@ void gamepad_emu_update(const C64GamepadRaw * raw,
     }
 
     const uint16_t btns  = raw->buttons;
-    const bool     xbox5 = (raw->buttonMax >= 12);
+    /* Upstream FabGL2 BLEGamepadState does not expose buttonMax; treat 0 as Xbox One 5.x / modern layout. */
+    const bool     xbox5 = (raw->buttonMax == 0 || raw->buttonMax >= 12);
 
     const bool btnA    = (btns & (1u << 0)) != 0;
     const bool btnB    = (btns & (1u << 1)) != 0;

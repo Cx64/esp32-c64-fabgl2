@@ -12,6 +12,7 @@ idf_component_register(
         "disk_writer.cpp"
         "mouse_emu.cpp"
         "gamepad_emu.cpp"
+        "kbd_layouts.cpp"
         "wifi_fileman.cpp"
         "c64.cpp"
         "cia1.cpp"
@@ -63,7 +64,7 @@ idf_component_register(
         bt
 )
 
-target_compile_definitions(${COMPONENT_LIB} PRIVATE VERSION="0.18")
+target_compile_definitions(${COMPONENT_LIB} PRIVATE VERSION="0.19")
 target_compile_options(${COMPONENT_LIB} PRIVATE
     -O2
     -fno-strict-aliasing

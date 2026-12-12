@@ -50,6 +50,7 @@ extern "C" {
 #include "c64_media_utils.h"
 #include "disk_writer.h"
 #include "c64_palettes.h"
+#include "kbd_layouts.h"
 
 static const char * TAG = "c64_bridge";
 
@@ -87,7 +88,7 @@ DRAM_ATTR static uint8_t            s_osdColors[OSD_ROWS * OSD_COLS]; // (bg << 
 DRAM_ATTR static volatile bool      s_osdVisible    = false;
 DRAM_ATTR static volatile bool      s_previewActive = false;
 
-static bool s_useItalianLayout = true;  // Default: Italian PS/2 keyboard layout
+static uint8_t s_kbdLayout     = C64_KBD_IT; // Default: Italian keyboard layout (see kbd_layouts.h)
 static bool s_use60HzVga       = true;  // Default: QVGA_320x240_60Hz (320x200 viewport); false = VGA_320x200_75Hz
 static bool s_perfLogEnabled   = false; // Default: OFF (toggle via F8 in OSD, persisted in NVS)
 static bool s_useBleInput      = false; // Default: PS/2 (toggle via F4 in OSD, persisted in NVS)
@@ -243,6 +244,7 @@ static void load_preferences(void)
 {
     nvs_handle_t h;
     if (nvs_open("c64cfg", NVS_READONLY, &h) == ESP_OK) {
+        uint8_t kbdMap    = C64_KBD_COUNT;
         uint8_t kbdIt     = 1;
         uint8_t vgaHz     = 60;
         uint8_t perfLog   = 0;
@@ -252,8 +254,10 @@ static void load_preferences(void)
         uint8_t sid8580   = 0;
         uint8_t audVol    = 100;
         uint8_t audMute   = 0;
-        if (nvs_get_u8(h, "kbd_it", &kbdIt) == ESP_OK) {
-            s_useItalianLayout = (kbdIt != 0);
+        if (nvs_get_u8(h, "kbd_map", &kbdMap) == ESP_OK && kbdMap < C64_KBD_COUNT) {
+            s_kbdLayout = kbdMap;
+        } else if (nvs_get_u8(h, "kbd_it", &kbdIt) == ESP_OK) {
+            s_kbdLayout = c64_kbd_layout_from_legacy(kbdIt != 0);
         }
         if (nvs_get_u8(h, "vga_hz", &vgaHz) == ESP_OK) {
             s_use60HzVga = (vgaHz != 75);
@@ -289,7 +293,8 @@ static void save_preferences(void)
 {
     nvs_handle_t h;
     if (nvs_open("c64cfg", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_u8(h, "kbd_it", s_useItalianLayout ? 1 : 0);
+        nvs_set_u8(h, "kbd_map", s_kbdLayout);
+        nvs_set_u8(h, "kbd_it", (s_kbdLayout == C64_KBD_IT) ? 1 : 0);
         nvs_set_u8(h, "vga_hz", s_use60HzVga ? 60 : 75);
         nvs_set_u8(h, "perf_log", s_perfLogEnabled ? 1 : 0);
         nvs_set_u8(h, "ble_in", s_useBleInput ? 1 : 0);
@@ -1410,7 +1415,7 @@ static void render_main_menu_osd(void)
              s_use60HzVga ? "60Hz" : "75Hz",
              c64_palette_name(s_videoPalette),
              s_sidModel8580 ? "8580" : "6581",
-             s_useItalianLayout ? "IT" : "US",
+             c64_kbd_layout_code(s_kbdLayout),
              emu_SwapJoysticks(1));
     osd_print(1, 19, summary, 15, 6);
 }
@@ -1622,7 +1627,7 @@ static void render_config_osd(void)
     snprintf(values[3], sizeof(values[3]), "%u%%", (unsigned)s_audioVolumePct);
     snprintf(values[4], sizeof(values[4]), "%s", s_audioMuted ? "ON" : "OFF");
     snprintf(values[5], sizeof(values[5]), "%s", s_warpMode ? "ON (LAlt+W)" : "OFF");
-    snprintf(values[6], sizeof(values[6]), "%s", s_useItalianLayout ? "IT (Italian)" : "US (English)");
+    snprintf(values[6], sizeof(values[6]), "%s", c64_kbd_layout_label(s_kbdLayout));
     snprintf(values[7], sizeof(values[7]), "%s", (emu_SwapJoysticks(1) == 1) ? "Port 1 (Swap)" : "Port 2 (Std)");
     snprintf(values[8], sizeof(values[8]), "%s", mouse_emu_mode_name(static_cast<C64MouseMode>(s_mouseMode)));
     snprintf(values[9], sizeof(values[9]), "%s", s_perfLogEnabled ? "ON" : "OFF");
@@ -1658,6 +1663,12 @@ static void render_config_osd(void)
     }
 }
 
+static bool ble_gamepad_connected(void)
+{
+    fabgl::BLEGamepadState gp = {};
+    return fabgl::BLEHIDHost::getGamepadState(&gp);
+}
+
 static void render_bluetooth_osd(void)
 {
     char titleLine[41];
@@ -1690,7 +1701,7 @@ static void render_bluetooth_osd(void)
                     3, mouseAvail ? 13 : 15, 11);
 
     if (s_useBleInput) {
-        const bool gpConn = fabgl::BLEHIDHost::hasGamepad();
+        const bool gpConn = ble_gamepad_connected();
         s_lastBleGamepadConn = gpConn;
         osd_draw_kv_row(7, false, "BLE Gamepad",
                         gpConn ? "Connected" : "Standby",
@@ -2070,7 +2081,7 @@ static void update_c64_keyboard_and_joy(fabgl::Keyboard * kb, uint16_t gpJoy2Mas
     if (kb->isVKDown(fabgl::VK_PERIOD) || kb->isVKDown(fabgl::VK_KP_PERIOD))       matrix_press_unshifted(5, 4); // .
     if (kb->isVKDown(fabgl::VK_CARET) || kb->isVKDown(fabgl::VK_GRAVE_i))          matrix_press_unshifted(6, 6); // ↑ / ^ (ì or Shift+ì on IT)
     if (kb->isVKDown(fabgl::VK_BACKSLASH) || kb->isVKDown(fabgl::VK_UNDERSCORE) ||
-        kb->isVKDown(fabgl::VK_GRAVEACCENT))                                       matrix_press_unshifted(7, 1); // ← (\ or Shift+- on IT)
+        kb->isVKDown(fabgl::VK_GRAVEACCENT) || kb->isVKDown(fabgl::VK_YEN))        matrix_press_unshifted(7, 1); // ← (\ or ¥ on JIS / Shift+- on IT)
 
     /* Symbols that are SHIFTED on C64 (must force C64 LSHIFT even if unshifted/AltGr on IT keyboard) */
     if (kb->isVKDown(fabgl::VK_EXCLAIM))                                           matrix_press_shifted(7, 0); // ! = Shift+1
@@ -2572,12 +2583,12 @@ static void handle_osd_input(fabgl::Keyboard * kb)
                         snprintf(s_statusMsg, sizeof(s_statusMsg), "Warp Mode -> %s",
                                  s_warpMode ? "ON" : "OFF");
                         break;
-                    case 6: // Keyboard layout IT/US
-                        s_useItalianLayout = !s_useItalianLayout;
-                        kb->setLayout(s_useItalianLayout ? &fabgl::ItalianLayout : &fabgl::USLayout);
+                    case 6: // Keyboard layout
+                        s_kbdLayout = c64_kbd_layout_step(s_kbdLayout, step);
+                        kb->setLayout(c64_kbd_layout_fabgl(s_kbdLayout));
                         save_preferences();
                         snprintf(s_statusMsg, sizeof(s_statusMsg), "Keyboard -> %s",
-                                 s_useItalianLayout ? "Italian (IT)" : "US");
+                                 c64_kbd_layout_label(s_kbdLayout));
                         break;
                     case 7: // Joystick Port
                         emu_SwapJoysticks(0);
@@ -2618,7 +2629,7 @@ static void handle_osd_input(fabgl::Keyboard * kb)
         }
         if (s_useBleInput &&
             (fabgl::BLEHIDHost::connectedDevices() != s_lastBleConnCount ||
-             fabgl::BLEHIDHost::hasGamepad() != s_lastBleGamepadConn)) {
+             ble_gamepad_connected() != s_lastBleGamepadConn)) {
             redrawBt = true;
         }
         fabgl::VirtualKeyItem item;
@@ -3042,9 +3053,11 @@ void c64_bridge_init(void)
     }
 
     if (s_useBleInput) {
+        fabgl::BLEHIDHost::setGamepadEnabled(true);
         fabgl::PS2Controller::setBluetoothInput(true);
-        ESP_LOGI(TAG, "C64 Wireless Mode (BLE HID) active: put BLE keyboard/mouse in pairing mode (revert: F12->Bluetooth, hold IO0 at boot, or create /sdcard/c64/ps2.txt)");
+        ESP_LOGI(TAG, "C64 Wireless Mode (BLE HID) active: put BLE keyboard/mouse/gamepad in pairing mode (revert: F12->Bluetooth, hold IO0 at boot, or create /sdcard/c64/ps2.txt)");
     } else {
+        fabgl::BLEHIDHost::setGamepadEnabled(false);
         fabgl::PS2Controller::setBluetoothInput(false);
         esp_err_t btRel = esp_bt_mem_release(ESP_BT_MODE_BTDM);
         if (btRel == ESP_OK) {
@@ -3054,7 +3067,7 @@ void c64_bridge_init(void)
 
     s_ps2Controller.begin(fabgl::PS2Preset::KeyboardPort0_MousePort1, fabgl::KbdMode::CreateVirtualKeysQueue);
     if (s_ps2Controller.keyboard()) {
-        s_ps2Controller.keyboard()->setLayout(s_useItalianLayout ? &fabgl::ItalianLayout : &fabgl::USLayout);
+        s_ps2Controller.keyboard()->setLayout(c64_kbd_layout_fabgl(s_kbdLayout));
     }
     if (!s_useBleInput && s_ps2Controller.mouse() && s_ps2Controller.mouse()->isMouseAvailable()) {
         s_ps2Controller.mouse()->setSampleRate(40);
@@ -3067,7 +3080,7 @@ void c64_bridge_init(void)
     ESP_LOGI(TAG, "Bridge ready: VGA %s (Core 1 ISR isolated), Input=%s(%s), Mouse=%s(%s), SD=%s, DAC=GPIO25@22050Hz",
              s_use60HzVga ? "320x240@60Hz(320x200)" : "320x200@75Hz",
              s_useBleInput ? "BLE" : "PS/2",
-             s_useItalianLayout ? "IT" : "US",
+             c64_kbd_layout_code(s_kbdLayout),
              mouse_emu_mode_name(static_cast<C64MouseMode>(s_mouseMode)),
              (bootMouse && const_cast<fabgl::Mouse *>(bootMouse)->isMouseAvailable()) ? "ok" : "none",
              s_sdMounted ? "mounted" : "not present");
@@ -3285,13 +3298,13 @@ void c64_bridge_poll_input(void)
         fabgl::BLEHIDHost::getGamepadState(&gp);
         C64GamepadRaw raw = {};
         raw.connected = gp.connected;
-        raw.axisX     = gp.axisX;
-        raw.axisY     = gp.axisY;
+        raw.axisX     = gp.x;
+        raw.axisY     = gp.y;
         raw.dpad      = gp.dpad;
-        raw.buttons   = gp.buttons;
-        raw.buttonMax = gp.buttonMax;
-        raw.acBack    = gp.acBack;
-        raw.acHome    = gp.acHome;
+        raw.buttons   = static_cast<uint16_t>(gp.buttons & 0xFFFFu);
+        raw.buttonMax = 0; // Upstream FabGL2 BLEGamepadState uses Xbox 5.x default mapping
+        raw.acBack    = gp.back;
+        raw.acHome    = gp.home;
         gamepad_emu_update(&raw, esp_timer_get_time(), s_osdVisible, &gpEv);
     }
 

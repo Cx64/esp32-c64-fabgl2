@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and firmware versioning is tracked in [`version.txt`](version.txt).
 
+## [0.19] - 2026-12-12
+
+### Added
+- **14 Selectable Keyboard Layouts** ([`main/kbd_layouts.h`](main/kbd_layouts.h), [`main/kbd_layouts.cpp`](main/kbd_layouts.cpp), [`main/c64_fabgl_bridge.cpp`](main/c64_fabgl_bridge.cpp)):
+  - Expanded **`F12` → Configuration → `Keyboard Map`** from 2 (`IT`/`US`) to **14 layouts**: `IT` (Italian), `US` (US English), `UK` (UK British), `DE` (German), `ES` (Spanish), `FR` (French), `BE` (Belgian), `NO` (Norwegian), `SE` (Swedish/Finnish), `DK` (Danish), `CH` (Swiss German), `JP` (Japanese JIS), `DV` (US Dvorak), and `CM` (US Colemak), combining all 9 built-in **FabGL2** layouts with 5 Flash `.rodata` community layouts (zero DRAM/IRAM impact).
+  - Persists selection under NVS key `"kbd_map"` with automatic fallback migration from legacy `"kbd_it"`, displays the 2-char layout code in the Main Menu summary bar, and maps Japanese JIS `¥` (`VK_YEN`) to C64 `←`.
+- Expanded Level 1 host test suite to **`19/19`** passing with ASan/UBSan ([`tests/host/test_main.cpp`](tests/host/test_main.cpp)), adding `test_keyboard_layouts_registry` and `buttonMax == 0` BLE gamepad coverage.
+
+### Changed
+- Adapted BLE HID gamepad integration ([`main/c64_fabgl_bridge.cpp`](main/c64_fabgl_bridge.cpp), [`main/gamepad_emu.cpp`](main/gamepad_emu.cpp)) to upstream **FabGL2** (`be67ee3`), using opt-in `BLEHIDHost::setGamepadEnabled(true)` in BLE mode (`false` in PS/2 mode), the upstream `BLEGamepadState` fields (`x`, `y`, `dpad`, `buttons`, `back`, `home`), and `buttonMax == 0` defaulting to the Xbox One 5.x / modern BLE HID layout; verified on real hardware.
+- Updated [`README.md`](README.md) for all 14 keyboard layouts and `19` Level 1 tests.
+
 ## [0.18] - 2026-12-12
 
 ### Added

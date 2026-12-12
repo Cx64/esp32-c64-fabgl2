@@ -20,6 +20,7 @@
 #include "disk_writer.h"
 #include "mouse_emu.h"
 #include "gamepad_emu.h"
+#include "kbd_layouts.h"
 #include "c64_palettes.h"
 #include "c64_fabgl_bridge.h"
 #include "savestate.h"
@@ -1752,6 +1753,19 @@ static bool test_ble_gamepad_xbox_and_osd_nav(void)
     TEST_ASSERT(ev.swapJoystick);
     TEST_ASSERT(ev.toggleOsd);
 
+    /* Upstream FabGL2 BLEGamepadState omits buttonMax (0 -> Xbox 5.x default) */
+    gamepad_emu_reset();
+    memset(&raw, 0, sizeof(raw));
+    raw.connected = true;
+    raw.buttonMax = 0;
+    raw.buttons   = (1u << 3) | (1u << 4) | (1u << 11);
+    raw.acBack    = true;
+    gamepad_emu_update(&raw, 1000, false, &ev);
+    TEST_ASSERT(ev.spacePressed);
+    TEST_ASSERT_EQ(ev.joy2Mask, (uint16_t)MASK_JOY2_UP);
+    TEST_ASSERT(ev.swapJoystick);
+    TEST_ASSERT(ev.toggleOsd);
+
     /* Analog deadzone: +/-8000 ignored, +/-25000 active */
     memset(&raw, 0, sizeof(raw));
     raw.connected = true;
@@ -1793,6 +1807,45 @@ static bool test_ble_gamepad_xbox_and_osd_nav(void)
     return true;
 }
 
+static bool test_keyboard_layouts_registry(void)
+{
+    TEST_ASSERT_EQ(C64_KBD_COUNT, 14);
+
+    /* Every layout ID must have a unique 2-char code and a compact OSD label (<= 19 chars). */
+    for (int i = 0; i < C64_KBD_COUNT; ++i) {
+        const char * code  = c64_kbd_layout_code((uint8_t)i);
+        const char * label = c64_kbd_layout_label((uint8_t)i);
+        TEST_ASSERT(code != nullptr && strlen(code) == 2);
+        TEST_ASSERT(label != nullptr && strlen(label) > 0 && strlen(label) <= 19);
+        for (int j = 0; j < i; ++j) {
+            TEST_ASSERT(strcmp(code, c64_kbd_layout_code((uint8_t)j)) != 0);
+        }
+    }
+
+    /* Out-of-range ID falls back cleanly to Italian default. */
+    TEST_ASSERT(strcmp(c64_kbd_layout_code(C64_KBD_COUNT), "IT") == 0);
+    TEST_ASSERT(strcmp(c64_kbd_layout_code(255), "IT") == 0);
+    TEST_ASSERT(strcmp(c64_kbd_layout_label(255), "IT (Italian)") == 0);
+
+    /* Step helper wraps cleanly both forward and backward across all 14 layouts. */
+    TEST_ASSERT_EQ(c64_kbd_layout_step(C64_KBD_IT, -1), (uint8_t)C64_KBD_COLEMAK);
+    TEST_ASSERT_EQ(c64_kbd_layout_step(C64_KBD_COLEMAK, +1), (uint8_t)C64_KBD_IT);
+    uint8_t cur = C64_KBD_IT;
+    for (int i = 0; i < C64_KBD_COUNT; ++i) {
+        cur = c64_kbd_layout_step(cur, +1);
+    }
+    TEST_ASSERT_EQ(cur, (uint8_t)C64_KBD_IT);
+    for (int i = 0; i < C64_KBD_COUNT; ++i) {
+        cur = c64_kbd_layout_step(cur, -1);
+    }
+    TEST_ASSERT_EQ(cur, (uint8_t)C64_KBD_IT);
+
+    /* Legacy NVS boolean migration */
+    TEST_ASSERT_EQ(c64_kbd_layout_from_legacy(true), (uint8_t)C64_KBD_IT);
+    TEST_ASSERT_EQ(c64_kbd_layout_from_legacy(false), (uint8_t)C64_KBD_US);
+    return true;
+}
+
 struct TestCase {
     const char * name;
     bool (*fn)(void);
@@ -1819,6 +1872,7 @@ int main(void)
         { "screenshot_bmp4_pixel_perfect",      test_screenshot_bmp4_pixel_perfect },
         { "screenshot_bmp4_load_roundtrip",     test_screenshot_bmp4_load_roundtrip },
         { "ble_gamepad_xbox_and_osd_nav",       test_ble_gamepad_xbox_and_osd_nav },
+        { "keyboard_layouts_registry",          test_keyboard_layouts_registry },
     };
 
     const int total = (int)(sizeof(tests) / sizeof(tests[0]));
