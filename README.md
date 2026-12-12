@@ -1,5 +1,11 @@
 # esp32-c64-fabgl2
 
+[![Release](https://img.shields.io/github/v/release/Cx64/esp32-c64-fabgl2?color=blue)](https://github.com/Cx64/esp32-c64-fabgl2/releases)
+[![Web Flasher](https://img.shields.io/badge/%E2%9A%A1_Web_Flasher-ESP_Web_Tools-6c5eb5)](https://cx64.github.io/esp32-c64-fabgl2/)
+[![Target](https://img.shields.io/badge/Target-ESP32%20%2F%20TTGO%20VGA32-success)](https://github.com/LilyGO/TTGO-VGA32)
+[![Framework](https://img.shields.io/badge/ESP--IDF-v6.x%20%2B%20FabGL2-orange)](https://github.com/fdivitto/FabGL2)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+
 A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Flash, PSRAM), ported from [MCUME](https://github.com/Jean-MarcHarvengt/MCUME) (`esp32c64` / [Teensy64](https://github.com/FrankBoesing/Teensy64) + [reSID](https://github.com/daglem/reSID)) to **pure [ESP-IDF v6.x](https://github.com/espressif/esp-idf) (CMake)** using **[FabGL2](https://github.com/fdivitto/FabGL2)**, with zero Arduino dependencies.
 
 ## Features
@@ -101,6 +107,17 @@ When running in **BLE Wireless** mode (`2` simultaneous connections, up to `4` p
 - **Supported**: Single-file `.prg` programs, `.t64` tape containers, `.crt` cartridges (Normal 8/16 KB/Ultimax, Simons' BASIC, Ocean Type 1, C64GS, Dinamic, Magic Desk, EasyFlash), and multi-file `.d64` (1541) / `.d81` (1581, 800 KB) disk images using standard Kernal/IEC disk routines (`LOAD`, `SAVE`, `@0:` overwrite, `S0:` scratch, `OPEN`/`CHKIN`/`CHKOUT`/`CHRIN`/`CHROUT`/`CLOSE`, directory `"$"`, and direct `U1`/`U2`/`B-R`/`B-W` sector access)—equivalent to an **SD2IEC** or **VICE with True Drive Emulation disabled**.
 - **Not supported**: **Custom 1541 CPU fastloaders (`M-W` / `M-E`) and True Drive Emulation**. Games or cracks that upload and execute 6502 code inside a real 1541 drive (such as IRQ fastloaders) are not supported; for multi-load titles, use **1581 `.d81`** / **SD2IEC / Kernal-loader patched `.d64`** images or single-file `.prg` versions.
 
+## Quick Flash (No Build Required)
+
+Try the emulator on a **LilyGO TTGO VGA32** in ~60 seconds without installing ESP-IDF:
+
+- **Browser Web Flasher (Chrome / Edge / Opera)**: Open the **[ESP Web Tools Installer](https://cx64.github.io/esp32-c64-fabgl2/)**, connect your TTGO VGA32 via USB, and click **Connect & Flash TTGO VGA32**.
+- **One-Command CLI Flash (`esptool`)**: Download `esp32-c64-fabgl2-v<version>-merged.bin` from [GitHub Releases](https://github.com/Cx64/esp32-c64-fabgl2/releases) and flash directly at `0x0`:
+  ```bash
+  python -m esptool --chip esp32 -p /dev/ttyACM0 -b 460800 write-flash 0x0 esp32-c64-fabgl2-v0.19.1-merged.bin
+  ```
+- **MicroSD Multi-Boot Launchers**: Use the standalone `esp32-c64-fabgl2-v<version>-app.bin` asset from [GitHub Releases](https://github.com/Cx64/esp32-c64-fabgl2/releases) (app partition only, `0x10000` / factory layout compatible).
+
 ## Building & Flashing
 
 ### Prerequisites
@@ -186,7 +203,16 @@ The firmware version is tracked in [`version.txt`](version.txt), which ESP-IDF a
 - [`main/go.cpp`](main/go.cpp) — Dual-core task orchestration (`CPU0` I/O & audio task alongside C64 main loop)
 - [`main/emuapi.cpp`](main/emuapi.cpp) — Emulator hardware abstraction layer adapted to the FabGL2 bridge
 - [`main/AudioPlaySystem.cpp`](main/AudioPlaySystem.cpp) — Audio mixer offloading `reSID` synthesis to Core 1 via lock-free SPSC ring & ping-pong buffer
-- `main/reSID/` — reSID C++ SID sound synthesis engine
+- [`main/reSID/`](main/reSID) — reSID C++ SID sound synthesis engine
+- [`scripts/build_release_bins.sh`](scripts/build_release_bins.sh) — Packages `merged.bin`, `app.bin`, `SHA256SUMS.txt`, and refreshes the `docs/` Web Flasher binary
+- [`docs/`](docs/index.html) — GitHub Pages **ESP Web Tools** browser installer (`index.html`, `manifest.json`, `firmware/`)
+
+## Upstream Contributions
+
+Bug fixes and hardware improvements developed for this emulator have been contributed back to upstream **[FabGL2](https://github.com/fdivitto/FabGL2)** and merged in [`fdivitto/FabGL2@be67ee3`](https://github.com/fdivitto/FabGL2/commit/be67ee318197fc7805a2bd1d915e80fc96b8dc1b):
+
+- **NimBLE `0x23E` Reconnect Deadlock Fix** ([`fdivitto/FabGL2#3`](https://github.com/fdivitto/FabGL2/issues/3)): Identified and fixed `s_connecting` staying permanently `true` when ESP-IDF v6 NimBLE reports a failed connection attempt (`BLE_ERR_CONN_ESTABLISHMENT`) solely via `BLE_GAP_EVENT_DISCONNECT`, allowing BLE scanning and auto-reconnection to resume cleanly.
+- **BLE HID Gamepad Support** ([`fdivitto/FabGL2#4`](https://github.com/fdivitto/FabGL2/issues/4)): Proposed generic BLE HOGP + Microsoft Xbox One (firmware 5.x) gamepad support in `BLEHIDHost` (including unsigned 16-bit `logicalMax` descriptor parsing, Hat Switch D-pad decoding, and Consumer Page `AC Home`/`AC Back`), adopted upstream as opt-in `BLEHIDHost::setGamepadEnabled()` + `GameControllerBLE`.
 
 ## Built With
 
@@ -203,6 +229,8 @@ The firmware version is tracked in [`version.txt`](version.txt), which ESP-IDF a
 - **[ESP-IDF](https://github.com/espressif/esp-idf)** by Espressif Systems
 
 This project is licensed under the **GNU General Public License v3.0** — see [`LICENSE`](LICENSE) for details.
+
+> **ROM Notice**: The embedded Commodore 64 BASIC, KERNAL, and CHARGEN ROM images (`main/roms.cpp`, inherited from MCUME / Teensy64) remain the property of their respective copyright holders and are included strictly for historical preservation and educational use.
 
 ## Emulator Features & OSD Interface
 

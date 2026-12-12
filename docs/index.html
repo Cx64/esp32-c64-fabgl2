@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>esp32-c64-fabgl2 — Web Flasher</title>
+  <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+  <style>
+    :root {
+      --c64-border: #6c5eb5;
+      --c64-bg: #352879;
+      --c64-panel: #261c5a;
+      --c64-text: #d7d2ff;
+      --c64-cyan: #70a4b2;
+      --c64-yellow: #b8c76f;
+      --c64-white: #ffffff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px 16px;
+      background: var(--c64-border);
+      color: var(--c64-text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      line-height: 1.55;
+    }
+    main {
+      max-width: 780px;
+      margin: 0 auto;
+      background: var(--c64-bg);
+      border: 4px solid var(--c64-text);
+      border-radius: 6px;
+      padding: 28px 24px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+    }
+    h1, h2 {
+      color: var(--c64-white);
+      margin-top: 0;
+      letter-spacing: 0.03em;
+    }
+    h1 { font-size: 1.55rem; margin-bottom: 6px; }
+    h2 { font-size: 1.05rem; color: var(--c64-yellow); margin-top: 24px; margin-bottom: 10px; }
+    a { color: var(--c64-cyan); }
+    .banner {
+      background: var(--c64-panel);
+      border: 1px solid rgba(215, 210, 255, 0.35);
+      border-radius: 4px;
+      padding: 16px 18px;
+      margin: 18px 0;
+    }
+    .flash-box {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 16px;
+      margin: 20px 0;
+      padding: 18px;
+      background: var(--c64-panel);
+      border: 2px solid var(--c64-yellow);
+      border-radius: 4px;
+    }
+    esp-web-install-button button {
+      background: var(--c64-yellow);
+      color: #1f1747;
+      border: 0;
+      padding: 12px 20px;
+      font-family: inherit;
+      font-size: 1rem;
+      font-weight: 700;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    esp-web-install-button button:hover {
+      background: #d3e18b;
+    }
+    code {
+      background: rgba(0, 0, 0, 0.3);
+      padding: 2px 5px;
+      border-radius: 3px;
+      color: var(--c64-white);
+    }
+    ul, ol { padding-left: 20px; }
+    li { margin-bottom: 6px; }
+    .note {
+      font-size: 0.9rem;
+      color: #b7b1e6;
+      border-top: 1px solid rgba(215, 210, 255, 0.25);
+      padding-top: 14px;
+      margin-top: 24px;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>**** COMMODORE 64 FOR TTGO VGA32 ****</h1>
+    <p>64K RAM SYSTEM &mdash; Browser Web Flasher for <strong><a href="https://github.com/Cx64/esp32-c64-fabgl2">esp32-c64-fabgl2</a></strong> (ESP-IDF v6 + FabGL2)</p>
+
+    <div class="flash-box">
+      <esp-web-install-button manifest="manifest.json">
+        <button slot="activate">Connect &amp; Flash TTGO VGA32</button>
+        <span slot="unsupported">Web Serial is not supported in this browser. Use desktop Chrome, Edge, or Opera over HTTPS, or flash with <code>esptool.py</code> from <a href="https://github.com/Cx64/esp32-c64-fabgl2/releases">Releases</a>.</span>
+      </esp-web-install-button>
+      <div>
+        <div>Target: <strong>LilyGO TTGO VGA32 v1.4</strong> (<code>ESP32-PICO-D4</code>, 4 MB Flash, PSRAM)</div>
+        <div>Flashes full merged image at <code>0x0</code> (~1.4 MB, ~60 seconds, zero local tools).</div>
+      </div>
+    </div>
+
+    <h2>First-Boot Quick Start</h2>
+    <ol>
+      <li>Connect your <strong>TTGO VGA32</strong> via USB and use desktop <strong>Chrome</strong>, <strong>Edge</strong>, or <strong>Opera</strong>.</li>
+      <li>Click <strong>Connect &amp; Flash TTGO VGA32</strong> and select the USB-UART serial port (e.g. <code>ttyACM0</code>, <code>ttyUSB0</code>, or <code>COMx</code>).</li>
+      <li>Connect a <strong>VGA monitor</strong>, speakers/headphones on the <strong>3.5 mm audio jack</strong> (<code>GPIO 25</code>), and a <strong>PS/2 keyboard</strong> (default at first boot).</li>
+      <li>Press <code>F12</code> anytime to open the OSD menu:
+        <ul>
+          <li><strong>SD Card Explorer</strong>: browse <code>.prg</code>, <code>.crt</code>, <code>.d64</code>, <code>.d81</code>, <code>.t64</code> inside <code>/sdcard/c64/</code> on your FAT32 MicroSD card.</li>
+          <li><strong>Configuration</strong>: choose from 5 VIC-II palettes, <code>60Hz</code>/<code>75Hz</code> VGA, <code>6581</code>/<code>8580</code> SID, mouse mode, and 14 keyboard layouts.</li>
+          <li><strong>Wi-Fi File Manager</strong>: upload/manage <code>/sdcard/c64/</code> directly from any browser.</li>
+          <li><strong>Bluetooth (BLE)</strong>: switch between wired PS/2 and Wireless BLE HID (keyboards, mice, and Xbox One 5.x / BLE HOGP gamepads).</li>
+        </ul>
+      </li>
+    </ol>
+
+    <div class="banner">
+      <strong>Alternative CLI flash (GitHub Releases):</strong><br>
+      <code>python -m esptool --chip esp32 -p /dev/ttyACM0 -b 460800 write-flash 0x0 esp32-c64-fabgl2-v0.19.1-merged.bin</code>
+    </div>
+
+    <div class="note">
+      <a href="https://github.com/Cx64/esp32-c64-fabgl2">GitHub Repository</a> &bull;
+      <a href="https://github.com/Cx64/esp32-c64-fabgl2/releases">Precompiled Binaries (Releases)</a> &bull;
+      <a href="https://github.com/Cx64/esp32-c64-fabgl2/blob/main/CHANGELOG.md">Changelog</a><br>
+      C64 BASIC/KERNAL/CHARGEN ROMs remain the property of their respective copyright holders and are bundled for historical preservation and educational use.
+    </div>
+  </main>
+</body>
+</html>

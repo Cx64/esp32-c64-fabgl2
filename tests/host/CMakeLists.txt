@@ -53,7 +53,7 @@ target_include_directories(test_c64_host PRIVATE
     "${MAIN_DIR}/reSID/reSID"
 )
 
-target_compile_definitions(test_c64_host PRIVATE VERSION="0.19" C64_HOST_TEST=1)
+target_compile_definitions(test_c64_host PRIVATE VERSION="0.19.1" C64_HOST_TEST=1)
 
 target_compile_options(test_c64_host PRIVATE
     -O2

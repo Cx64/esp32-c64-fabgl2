@@ -1,0 +1,16 @@
+{
+  "name": "esp32-c64-fabgl2 (TTGO VGA32)",
+  "version": "0.19.1",
+  "new_install_prompt_erase": false,
+  "builds": [
+    {
+      "chipFamily": "ESP32",
+      "parts": [
+        {
+          "path": "firmware/esp32-c64-fabgl2-merged.bin",
+          "offset": 0
+        }
+      ]
+    }
+  ]
+}

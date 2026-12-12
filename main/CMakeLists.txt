@@ -64,7 +64,7 @@ idf_component_register(
         bt
 )
 
-target_compile_definitions(${COMPONENT_LIB} PRIVATE VERSION="0.19")
+target_compile_definitions(${COMPONENT_LIB} PRIVATE VERSION="0.19.1")
 target_compile_options(${COMPONENT_LIB} PRIVATE
     -O2
     -fno-strict-aliasing

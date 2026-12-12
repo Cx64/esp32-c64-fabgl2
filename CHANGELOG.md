@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and firmware versioning is tracked in [`version.txt`](version.txt).
 
+## [0.19.1] - 2026-12-12
+
+### Added
+- Prebuilt binary packaging script [`scripts/build_release_bins.sh`](scripts/build_release_bins.sh) generating `esp32-c64-fabgl2-v<ver>-merged.bin`, `esp32-c64-fabgl2-v<ver>-app.bin`, and `SHA256SUMS.txt` in `dist/`.
+- Browser-based **ESP Web Tools** flasher in [`docs/`](docs/index.html) (`manifest.json` + merged `4 MB` flash image) for 60-second USB flashing via GitHub Pages with zero local ESP-IDF setup.
+- Added README badges, **Quick Flash (No Build Required)** instructions, **Upstream Contributions** section (linking [`fdivitto/FabGL2@be67ee3`](https://github.com/fdivitto/FabGL2/commit/be67ee318197fc7805a2bd1d915e80fc96b8dc1b), `#3`, and `#4`), and transparent C64 ROM notice in [`README.md`](README.md).
+
+### Fixed
+- **Wi-Fi File Manager Internal DRAM OOM Panic** ([`main/wifi_fileman.cpp`](main/wifi_fileman.cpp), [`main/cartridge.cpp`](main/cartridge.cpp), [`sdkconfig.defaults`](sdkconfig.defaults), [`sdkconfig`](sdkconfig)): lowered `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` (`16384` → `4096`), moved temporary `CartState` and HTTP handler buffers to PSRAM, lazily initialized `esp_netif` STA/AP interfaces, trimmed Wi-Fi static/mgmt buffers (`static_rx_buf_num=2`, `static_tx_buf_num=2`, `rx_mgmt_buf_num=2`, `mgmt_sbuf_num=8`, AMPDU disabled), and added a `4096 B` internal DRAM headroom guard before `httpd_start()` to prevent `thread_sem_init: out of memory` NULL dereference crashes in `lwip_select()` when launching Wi-Fi after gameplay alongside BLE HID.
+
 ## [0.19] - 2026-12-12
 
 ### Added
