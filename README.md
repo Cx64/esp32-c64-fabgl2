@@ -10,9 +10,15 @@ A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Fla
 
 <p align="center">
   <img src="images/c64_demo.gif" alt="esp32-c64-fabgl2 live hardware VGA capture: BASIC V2, F12 OSD menu, and Super Pipeline gameplay" width="640"><br>
-  <em>Real hardware VGA capture from LilyGO TTGO VGA32 (<code>v0.19.1</code>): C64 BASIC V2, <code>F12</code> OSD hub, and Super Pipeline running at <code>50.1 Hz</code> PAL</em><br>
-  <a href="https://github.com/Cx64/esp32-c64-fabgl2/releases/download/v0.19.1/esp32-c64-fabgl2-v0.19.1-demo.mp4">&#9654; Watch full 2-minute VGA + SID audio capture (MP4)</a>
+  <em>Real hardware VGA capture from LilyGO TTGO VGA32 (<code>v0.19.1</code>): C64 BASIC V2, <code>F12</code> OSD hub, and Super Pipeline running at <code>50.1 Hz</code> PAL</em>
 </p>
+
+<details>
+<summary><strong>&#9654; Watch full 2-minute VGA + SID audio video capture (960&times;720)</strong></summary>
+
+https://github.com/user-attachments/assets/d1d8269b-f16f-4658-a650-6874b2a07390
+
+</details>
 
 ## Features
 
