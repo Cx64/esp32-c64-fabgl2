@@ -8,6 +8,11 @@
 
 A Commodore 64 emulator for the **LilyGO TTGO VGA32** (`ESP32-PICO-D4`, 4 MB Flash, PSRAM), ported from [MCUME](https://github.com/Jean-MarcHarvengt/MCUME) (`esp32c64` / [Teensy64](https://github.com/FrankBoesing/Teensy64) + [reSID](https://github.com/daglem/reSID)) to **pure [ESP-IDF v6.x](https://github.com/espressif/esp-idf) (CMake)** using **[FabGL2](https://github.com/fdivitto/FabGL2)**, with zero Arduino dependencies.
 
+<p align="center">
+  <img src="images/c64_demo.gif" alt="esp32-c64-fabgl2 live hardware VGA capture: BASIC V2, F12 OSD menu, and Super Pipeline gameplay" width="640"><br>
+  <em>Real hardware VGA capture from LilyGO TTGO VGA32 (<code>v0.19.1</code>): C64 BASIC V2, <code>F12</code> OSD hub, and Super Pipeline running at <code>50.1 Hz</code> PAL</em>
+</p>
+
 ## Features
 
 - **Full C64 Emulation Core**: MOS 6510 CPU, VIC-II scanline renderer (5 selectable palettes: **Colodore**, **Pepto**, **VICE**, **Green CRT**, **Amber CRT**), CIA1/CIA2, PLA memory banking, **reSID** audio synthesis (`MOS6581` ↔ `MOS8580` switchable + Volume/Mute) at `22050 Hz` mono, and **Warp Mode** (`Left Alt + W`).
