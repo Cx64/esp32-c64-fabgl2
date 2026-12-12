@@ -212,7 +212,7 @@ Press **`F12`** anytime during emulation to open the unified **Main Menu** hub a
   <tr>
     <td width="50%" align="center" valign="top">
       <img src="images/osd_main_menu.png" alt="F12 OSD Main Menu Hub" width="400"><br>
-      <strong>Main Menu (<code>F12</code>)</strong>: Central hub with active game/cartridge banner, 7 submenus, and live VGA/palette/SID/layout/joystick summary bar
+      <strong>Main Menu (<code>F12</code>)</strong>: Central hub with active game/cartridge banner, 7 submenus, and live VGA, palette, SID, layout, joystick summary bar
     </td>
     <td width="50%" align="center" valign="top">
       <img src="images/osd_sd_explorer.png" alt="SD Card Explorer" width="400"><br>
@@ -232,7 +232,7 @@ Press **`F12`** anytime during emulation to open the unified **Main Menu** hub a
   <tr>
     <td width="50%" align="center" valign="top">
       <img src="images/osd_configuration.png" alt="Configuration Menu" width="400"><br>
-      <strong>Configuration</strong>: Real-time Video Palette (5 presets), VGA Timing (<code>60Hz</code>/<code>75Hz</code> with 8s safety revert), <code>6581</code>/<code>8580</code> SID, Volume/Mute, Warp, 14 Keyboard Maps (<code>IT</code>/<code>US</code>/<code>UK</code>/<code>DE</code>/<code>ES</code>/<code>FR</code>/<code>BE</code>/<code>NO</code>/<code>SE</code>/<code>DK</code>/<code>CH</code>/<code>JP</code>/Dvorak/Colemak), Joystick &amp; Mouse Port 1 (<code>1351</code>/<code>Paddle</code>/<code>JOY1</code>/<code>JOY2</code>)
+      <strong>Configuration</strong>: Real-time Video Palette (5 presets), VGA Timing (<code>60Hz</code>/<code>75Hz</code> with 8s safety revert), <code>6581</code>/<code>8580</code> SID, Volume/Mute, Warp, 14 Keyboard Maps, Joystick &amp; Mouse Port 1 (<code>1351</code>, <code>Paddle</code>, <code>JOY1</code>, <code>JOY2</code>)
     </td>
     <td width="50%" align="center" valign="top">
       <img src="images/osd_wifi_fileman.png" alt="Wi-Fi Web File Manager" width="400"><br>
