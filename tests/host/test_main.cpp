@@ -9,6 +9,7 @@
 #include "c64.h"
 #include "cpu.h"
 #include "cia1.h"
+#include "cia2.h"
 #include "vic.h"
 #include "roms.h"
 #include "pla.h"
@@ -1846,6 +1847,121 @@ static bool test_keyboard_layouts_registry(void)
     return true;
 }
 
+/* =========================================================================
+ * Test 20: Exact CIA continuous timer period (reload + 1) & VIC scanline cycles
+ * ========================================================================= */
+static bool test_cia_vic_exact_scanline_cycles(void)
+{
+    host_stubs_reset();
+    cart_unload();
+    c64_Init();
+
+    /* 1. CIA1 & CIA2 continuous-mode Timer A & Timer B with latch 62 ($3E) must have period 63 */
+    const uint16_t latch = 62;
+    cia1_write(0x04, (uint8_t)latch);
+    cia1_write(0x05, 0x00);
+    cia1_write(0x06, (uint8_t)latch);
+    cia1_write(0x07, 0x00);
+    cia1_write(0x0E, 0x11); // Force-load + start Timer A continuous
+    cia1_write(0x0F, 0x11); // Force-load + start Timer B continuous
+
+    cia2_write(0x04, (uint8_t)latch);
+    cia2_write(0x05, 0x00);
+    cia2_write(0x06, (uint8_t)latch);
+    cia2_write(0x07, 0x00);
+    cia2_write(0x0E, 0x11);
+    cia2_write(0x0F, 0x11);
+
+    /* Single-cycle stepping: 62 -> 0 after 62 ticks, then reloads to 62 on tick 63 */
+    for (int i = 0; i < 62; ++i) {
+        cia1_clock(1);
+        cia2_clock(1);
+    }
+    TEST_ASSERT_EQ(cia1_read(0x04), 0x00);
+    TEST_ASSERT_EQ(cia1_read(0x06), 0x00);
+    TEST_ASSERT_EQ(cia2_read(0x04), 0x00);
+    TEST_ASSERT_EQ(cia2_read(0x06), 0x00);
+
+    cia1_clock(1);
+    cia2_clock(1);
+    TEST_ASSERT_EQ(cia1_read(0x04), latch);
+    TEST_ASSERT_EQ(cia1_read(0x06), latch);
+    TEST_ASSERT_EQ(cia2_read(0x04), latch);
+    TEST_ASSERT_EQ(cia2_read(0x06), latch);
+
+    /* Zero cumulative drift after 1000 * 63 = 63,000 single-cycle ticks */
+    for (int i = 0; i < 1000 * 63; ++i) {
+        cia1_clock(1);
+        cia2_clock(1);
+    }
+    TEST_ASSERT_EQ(cia1_read(0x04), latch);
+    TEST_ASSERT_EQ(cia1_read(0x06), latch);
+    TEST_ASSERT_EQ(cia2_read(0x04), latch);
+    TEST_ASSERT_EQ(cia2_read(0x06), latch);
+
+    /* Zero cumulative drift with batched stepping (9000 * 7 = 63,000 cycles) */
+    for (int i = 0; i < 9000; ++i) {
+        cia1_clock(7);
+        cia2_clock(7);
+    }
+    TEST_ASSERT_EQ(cia1_read(0x04), latch);
+    TEST_ASSERT_EQ(cia1_read(0x06), latch);
+    TEST_ASSERT_EQ(cia2_read(0x04), latch);
+    TEST_ASSERT_EQ(cia2_read(0x06), latch);
+
+    /* 2. Full PAL frame (312 vic_do calls) must advance CIA1 Timer B by 312 * 63 = 19,656 cycles */
+    host_stubs_reset();
+    cart_unload();
+    c64_Init();
+
+    /* Run a tight RAM loop ($1000: NOP; JMP $1000) with interrupts masked so ROM doesn't perturb timers */
+    cpu.RAM[0x01] = 0x35;
+    cpu.plaMode = 0x05;
+    cpu.cpustatus |= 0x04; // I flag set
+    cpu.RAM[0x1000] = 0xEA; // NOP
+    cpu.RAM[0x1001] = 0x4C; // JMP $1000
+    cpu.RAM[0x1002] = 0x00;
+    cpu.RAM[0x1003] = 0x10;
+    cpu.pc = 0x1000;
+
+    auto measure_frame_cycles = [&](void) -> int {
+        while (cpu.vic.rasterLine != LINECNT - 1) {
+            vic_do();
+        }
+        cia1_write(0x06, 0xFF);
+        cia1_write(0x07, 0xFF);
+        cia1_write(0x0F, 0x11); // Force-load $FFFF & run continuous
+        const uint16_t tStart = (uint16_t)cia1_read(0x06) | ((uint16_t)cia1_read(0x07) << 8);
+        const int pStart = cpu.cyclesPending;
+        for (int l = 0; l < LINECNT; ++l) {
+            vic_do();
+        }
+        const uint16_t tEnd = (uint16_t)cia1_read(0x06) | ((uint16_t)cia1_read(0x07) << 8);
+        const int pEnd = cpu.cyclesPending;
+        return (int)((uint16_t)(tStart - tEnd)) + (pEnd - pStart);
+    };
+
+    /* Case A: Default display screen */
+    TEST_ASSERT_EQ(measure_frame_cycles(), LINECNT * CYCLESPERRASTERLINE);
+
+    /* Case B: CSEL = 0, XSCROLL = 5, DEN = 1, all 8 sprites enabled across active lines */
+    vic_write(0x11, 0x1B); // DEN=1, RSEL=1, YSCROLL=3
+    vic_write(0x16, 0x05); // CSEL=0 (38 cols), XSCROLL=5
+    for (int s = 0; s < 8; ++s) {
+        vic_write((uint32_t)(s * 2), (uint8_t)(40 + s * 24));
+        vic_write((uint32_t)(s * 2 + 1), (uint8_t)(60 + s * 5));
+    }
+    vic_write(0x15, 0xFF);
+    TEST_ASSERT_EQ(measure_frame_cycles(), LINECNT * CYCLESPERRASTERLINE);
+
+    /* Case C: DEN = 0 (full border / idle) */
+    vic_write(0x15, 0x00);
+    vic_write(0x11, 0x0B); // DEN=0
+    TEST_ASSERT_EQ(measure_frame_cycles(), LINECNT * CYCLESPERRASTERLINE);
+
+    return true;
+}
+
 struct TestCase {
     const char * name;
     bool (*fn)(void);
@@ -1873,6 +1989,7 @@ int main(void)
         { "screenshot_bmp4_load_roundtrip",     test_screenshot_bmp4_load_roundtrip },
         { "ble_gamepad_xbox_and_osd_nav",       test_ble_gamepad_xbox_and_osd_nav },
         { "keyboard_layouts_registry",          test_keyboard_layouts_registry },
+        { "cia_vic_exact_scanline_cycles",      test_cia_vic_exact_scanline_cycles },
     };
 
     const int total = (int)(sizeof(tests) / sizeof(tests[0]));

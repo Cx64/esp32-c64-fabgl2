@@ -1187,16 +1187,9 @@ void IRAM_ATTR vic_do(void) {
 
   /*****************************************************************************************************/
   /*****************************************************************************************************/
-#if 1
-  {
-    int t = MAXCYCLESSPRITES3_7 - cpu.vic.spriteCycles3_7;
-    if (t > 0) cpu_clock(t);
-    if (cpu.vic.spriteCycles3_7 > 0) cia_clockt(cpu.vic.spriteCycles3_7);
-  }
-#endif
-
-   //HBlank:
-   cpu_clock(10);
+  const int spr37 = cpu.vic.spriteCycles3_7;
+  if (spr37 > 0) cia_clockt(spr37);
+  if (spr37 < 11) cpu_clock(11 - spr37);
 
 #ifdef ADDITIONALCYCLES
   cpu_clock(ADDITIONALCYCLES);
@@ -1221,6 +1214,7 @@ void IRAM_ATTR vic_do(void) {
 
   if (r < FIRSTDISPLAYLINE || r > LASTDISPLAYLINE ) {
     if (r >= 0x30 && r < FIRSTDISPLAYLINE && !cpu.vic.idle) {
+      cpu_clock(3);
       cpu.vic.fgcollision = 0;
       const uint8_t xs = cpu.vic.XSCROLL;
       p = c64_bridge_line_buffer(0);
@@ -1230,11 +1224,8 @@ void IRAM_ATTR vic_do(void) {
       modes[mode](p + xs, pe, spl, vc);
       vc = (vc + 40) & 0x3ff;
       vic_latch_fg_collision();
-      cpu_clock(3);
-    } else if (r == 0) {
-      cpu_clock(CYCLESPERRASTERLINE - 10 - 2 - MAXCYCLESSPRITES - 1); // (minus hblank l + r)
     } else {
-      cpu_clock(CYCLESPERRASTERLINE - 10 - 2 - MAXCYCLESSPRITES);
+      cpu_clock(43);
     }
     goto noDisplayIncRC;
   }
@@ -1243,9 +1234,9 @@ void IRAM_ATTR vic_do(void) {
   //p = SCREENMEM + (r - FIRSTDISPLAYLINE) * LINE_MEM_WIDTH;
   p = c64_bridge_line_buffer((r - FIRSTDISPLAYLINE));
   pe = p + SCREEN_WIDTH;
-  //Left Screenborder: Cycle 10
+  //Left Screenborder: Cycle 14
   spl = &cpu.vic.spriteLine[24];
-  cpu_clock(6);
+  cpu_clock(3);
 
 
   if (cpu.vic.borderFlag) {
@@ -1257,9 +1248,7 @@ void IRAM_ATTR vic_do(void) {
       vc = (vc + 40) & 0x3ff;
       vic_latch_fg_collision();
       memset(p, (uint8_t)cpu.vic.colors[0], SCREEN_WIDTH);
-      cpu_clock(5);
     } else {
-      cpu_clock(5);
       fastFillLineNoSprites(p, pe + BORDER_RIGHT, cpu.vic.colors[0]);
     }
     c64_bridge_commit_line(r - FIRSTDISPLAYLINE);
@@ -1281,7 +1270,6 @@ void IRAM_ATTR vic_do(void) {
     uint16_t col = cpu.vic.colors[0];
 
     if (!cpu.vic.CSEL) {
-      cpu_clock(1);
       uint16_t sprite;
       for (int i = 0; i < xscroll; i++) {
         SPRITEORFIXEDCOLOR();
@@ -1409,7 +1397,6 @@ g-Zugriff
   /*****************************************************************************************************/
 
   if (!cpu.vic.CSEL) {
-    cpu_clock(1);
     uint16_t col = cpu.vic.colors[0];
     //p = &screen[r - FIRSTDISPLAYLINE][0];
     //p = SCREENMEM +  (r - FIRSTDISPLAYLINE) * LINE_MEM_WIDTH  + BORDER_LEFT;
@@ -1457,9 +1444,6 @@ g-Zugriff
 
   c64_bridge_commit_line(r - FIRSTDISPLAYLINE);
 
-//Rechter Rand nach CSEL, im Textbereich
-cpu_clock(5);
-
 
 noDisplayIncRC:
   /* 3.7.2
@@ -1502,7 +1486,7 @@ noDisplayIncRC:
 
     unsigned short R17 = cpu.vic.R[0x17]; //Sprite-y-expansion
     unsigned char collision = 0;
-    short lastSpriteNum = 0;
+    bool prevSpriteActive = false;
     uint16_t minX = SPRITE_MAX_X + 48;
     uint16_t maxX = 0;
 
@@ -1528,13 +1512,13 @@ noDisplayIncRC:
 
           //Sprite Cycles
           if (i < 3) {
-            if (!lastSpriteNum) cpu.vic.spriteCycles0_2 += 1;
+            if (!prevSpriteActive) cpu.vic.spriteCycles0_2 += 1;
             cpu.vic.spriteCycles0_2 += 2;
           } else {
-            if (!lastSpriteNum) cpu.vic.spriteCycles3_7 += 1;
+            if (!prevSpriteActive) cpu.vic.spriteCycles3_7 += 1;
             cpu.vic.spriteCycles3_7 += 2;
           }
-          lastSpriteNum = i;
+          prevSpriteActive = true;
           //Sprite Cycles END
 
 
@@ -1622,7 +1606,9 @@ noDisplayIncRC:
           const uint16_t endX = (uint16_t)(slp - cpu.vic.spriteLine);
           if (endX > maxX) maxX = endX;
         }
-        else lastSpriteNum = 0;
+        else prevSpriteActive = false;
+      } else {
+        prevSpriteActive = false;
       }
 
     }
@@ -1643,20 +1629,10 @@ noDisplayIncRC:
 
   }
   /*****************************************************************************************************/
-#if 0
-  {
-    int t = MAXCYCLESSPRITES0_2 - cpu.vic.spriteCycles0_2;
-    if (t > 0) cpu_clock(t);
-    if (cpu.vic.spriteCycles0_2 > 0) cia_clockt(cpu.vic.spriteCycles0_2);
-  }
-#endif
-
-   //HBlank:
-#if PAL
-   cpu_clock(2);
-#else
-   cpu_clock(3);
-#endif
+  constexpr int kPostDisplayCycles = CYCLESPERRASTERLINE - 54; // 9 (PAL), 10 (NTSC)
+  const int spr02 = cpu.vic.spriteCycles0_2;
+  if (spr02 > 0) cia_clockt(spr02);
+  if (spr02 < kPostDisplayCycles) cpu_clock(kPostDisplayCycles - spr02);
 
 
 #if 0
@@ -1677,29 +1653,43 @@ noDisplayIncRC:
 /*****************************************************************************************************/
 void fastFillLineNoSprites(tpixel * p, const tpixel * pe, const uint16_t col) {
   int i = 0;
+  int chunks = 0;
 
   while (p < pe) {
 		*p++ = col;
 		i = (i + 1) & 0x07;
 		if (!i) {
+      ++chunks;
       if (cpu.vic.badline) cia_clockt(1);
       else cpu_clock_1();
     }
+  }
+  const int rem = 40 - chunks;
+  if (rem > 0) {
+    if (cpu.vic.badline) cia_clockt(rem);
+    else cpu_clock(rem);
   }
 }
 
 void fastFillLine(tpixel * p, const tpixel * pe, const uint16_t col, uint16_t *  spl) {
   if (spl != NULL && cpu.vic.lineHasSprites) {
 	int i = 0;
+	int chunks = 0;
 	uint16_t sprite;
     while ( p < pe ) {
 		SPRITEORFIXEDCOLOR();
 		i = (i + 1) & 0x07;
 		if (!i) {
+      ++chunks;
       if (cpu.vic.badline) cia_clockt(1);
       else cpu_clock_1();
     }
     };
+    const int rem = 40 - chunks;
+    if (rem > 0) {
+      if (cpu.vic.badline) cia_clockt(rem);
+      else cpu_clock(rem);
+    }
 
   } else {
 

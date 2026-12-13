@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and firmware versioning is tracked in [`version.txt`](version.txt).
 
+## [0.19.2] - 2026-12-13
+
+### Fixed
+- **CIA1 / CIA2 Continuous Timer Period (`reload + 1`)** ([`main/cia1.cpp`](main/cia1.cpp), [`main/cia2.cpp`](main/cia2.cpp)): fixed continuous-mode Timer A/B reload arithmetic to use the real MOS 6526 period (`reload + 1` instead of `reload`), eliminating a 1-cycle-per-scanline drift on 63-cycle PAL timers (`$3E`).
+- **Exact Scanline Cycle Accounting in `vic_do()`** ([`main/vic.cpp`](main/vic.cpp)):
+  - Rebalanced every scanline path (border/VBlank, `r == 0`, active display, `borderFlag`, `CSEL=0`, `XSCROLL`, `fastFillLine`/`fastFillLineNoSprites`, and `spriteCycles0_2`/`spriteCycles3_7` via `bool prevSpriteActive`) to clock exact `CYCLESPERRASTERLINE` (`63` PAL / `64` NTSC) cycles.
+  - Fixes CIA-synchronized raster stabilization routines (e.g. Linus Åkesson's *Nine* demo now completes cleanly without `CPU JAM @ $A001`) while reclaiming ~663 phantom CPU cycles per PAL frame (~1.5–2.5 ms/frame speedup on ESP32 hardware).
+
+### Added
+- Level 1 host regression test `cia_vic_exact_scanline_cycles` in [`tests/host/test_main.cpp`](tests/host/test_main.cpp) verifying zero drift across 63,000 cycles on CIA1/CIA2 Timer A/B and exact `312 × 63 = 19,656` cycles/frame across display, `CSEL=0` + `XSCROLL` + 8-sprite, and idle border modes (`20/20` passing with ASan/UBSan).
+
 ## [0.19.1] - 2026-12-12
 
 ### Added

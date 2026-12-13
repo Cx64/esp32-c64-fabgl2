@@ -333,8 +333,9 @@ void cia1_clock(int clk) {
 				regFEDC &= 0xfffeffff; //One-Shot
 				t = reload;
 			} else {
-				while (rem > reload) rem -= reload;
-				t = reload - rem;
+				const int32_t period = (int32_t)reload + 1;
+				while (rem > period) rem -= period;
+				t = period - rem;
 			}
 			regFEDC |= 0x00000100;
 		}
@@ -369,8 +370,9 @@ void cia1_clock(int clk) {
 				regFEDC &= 0xfeffffff;
 				t = reload;
 			} else {
-				while (rem > reload) rem -= reload;
-				t = reload - rem;
+				const int32_t period = (int32_t)reload + 1;
+				while (rem > period) rem -= period;
+				t = period - rem;
 			}
 			regFEDC |= 0x00000200;
 		} else {

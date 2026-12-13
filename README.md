@@ -126,7 +126,7 @@ Try the emulator on a **LilyGO TTGO VGA32** in ~60 seconds without installing ES
 - **Browser Web Flasher (Chrome / Edge / Opera)**: Open the **[ESP Web Tools Installer](https://cx64.github.io/esp32-c64-fabgl2/)**, connect your TTGO VGA32 via USB, and click **Connect & Flash TTGO VGA32**.
 - **One-Command CLI Flash (`esptool`)**: Download `esp32-c64-fabgl2-v<version>-merged.bin` from [GitHub Releases](https://github.com/Cx64/esp32-c64-fabgl2/releases) and flash directly at `0x0`:
   ```bash
-  python -m esptool --chip esp32 -p /dev/ttyACM0 -b 460800 write-flash 0x0 esp32-c64-fabgl2-v0.19.1-merged.bin
+  python -m esptool --chip esp32 -p /dev/ttyACM0 -b 460800 write-flash 0x0 esp32-c64-fabgl2-v0.19.2-merged.bin
   ```
 - **MicroSD Multi-Boot Launchers**: Use the standalone `esp32-c64-fabgl2-v<version>-app.bin` asset from [GitHub Releases](https://github.com/Cx64/esp32-c64-fabgl2/releases) (app partition only, `0x10000` / factory layout compatible).
 
@@ -166,7 +166,7 @@ idf.py -p /dev/ttyACM0 flash monitor
 
 A three-level automated test suite is included via [`scripts/test.sh`](scripts/test.sh):
 
-- **Level 1 (`--host`)**: Compiles the real C64 core (`cpu`, `vic`, `pla`, `cia1`/`2`, `cartridge`, `savestate`, `screenshot`, `disk_writer`, `mouse_emu`, `gamepad_emu`, `kbd_layouts`, `reSID`, `c64_palettes`, `c64_media_utils`, `wifi_fileman_utils`) natively on Linux with **ASan/UBSan** (`tests/host/`) and runs `19` unit/regression tests covering cold boot to `READY.`, 6510/PLA banking, CIA1 timers & joysticks, VIC-II multi-sprite & top-border collisions, all 7 `.crt` mappers + Ultimax, `.d64` / `.d81` disk read & write-back + Kernal `SAVE`, `.t64` tape extraction, CRC32 save states, 4-bit `.bmp` screenshots (including OSD text rasterization), Commodore 1351/Paddle/Joystick mouse emulation, Xbox 5.x / BLE HOGP gamepad & OSD navigation, 14-layout keyboard registry & wrapping, video palettes, `MOS6581`/`MOS8580` audio synthesis & scaling, and URL/path security + JSON escaping.
+- **Level 1 (`--host`)**: Compiles the real C64 core (`cpu`, `vic`, `pla`, `cia1`/`2`, `cartridge`, `savestate`, `screenshot`, `disk_writer`, `mouse_emu`, `gamepad_emu`, `kbd_layouts`, `reSID`, `c64_palettes`, `c64_media_utils`, `wifi_fileman_utils`) natively on Linux with **ASan/UBSan** (`tests/host/`) and runs `20` unit/regression tests covering cold boot to `READY.`, 6510/PLA banking, exact CIA timer period & 63-cycle PAL scanline timing, CIA1 timers & joysticks, VIC-II multi-sprite & top-border collisions, all 7 `.crt` mappers + Ultimax, `.d64` / `.d81` disk read & write-back + Kernal `SAVE`, `.t64` tape extraction, CRC32 save states, 4-bit `.bmp` screenshots (including OSD text rasterization), Commodore 1351/Paddle/Joystick mouse emulation, Xbox 5.x / BLE HOGP gamepad & OSD navigation, 14-layout keyboard registry & wrapping, video palettes, `MOS6581`/`MOS8580` audio synthesis & scaling, and URL/path security + JSON escaping.
 - **Level 2 (`--firmware`)**: Runs `idf.py build` and executes [`tools/check_build.py`](tools/check_build.py) to verify version consistency (`version.txt` ↔ `esp_app_desc`), Flash/IRAM/DRAM headroom budgets, critical `sdkconfig` flags, and static TTGO VGA32 hardware constraints.
 - **Level 3 (`--hil [PORT]`)**: Resets the connected TTGO VGA32 board over USB serial via [`tests/hil/smoke_test.py`](tests/hil/smoke_test.py) and verifies boot version, PSRAM OK, MicroSD mount, Core-1 isolated `Bridge ready:` banner, single boot, and zero panics/watchdogs.
 
